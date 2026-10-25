@@ -1,0 +1,14 @@
+{
+  "name": "omp-chat",
+  "version": "0.1.0",
+  "description": "A local-first chat window with a notebook attached, driven by an ACP agent over a read-only workspace.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "bin": { "omp-chat": "src/chat" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test 'tests/**/*.test.mjs'"
+  },
+  "files": ["src", "docs", "tests"]
+}

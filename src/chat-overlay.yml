@@ -1,0 +1,9 @@
+tools:
+  approval:
+    bash: deny
+    edit: deny
+    write: deny
+    python: deny
+omitThinking: true
+hideThinkingBlock: true
+expandThinkingBlocks: false

@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Launch the chat window for a workspace.
+#
+#   chat                       # current directory
+#   chat ~/code/myproject      # explicit workspace
+#   chat --read-only           # no file tools at all (pure conversation)
+#   chat --no-window           # server only, print the URL (remote/SSH use)
+#
+# The workspace is the session cwd: it becomes the root the model can read.
+# Notes do not follow it — they live in $OMP_CHAT_NOTES (default
+# $OMP_CHAT_DATA/notes) so every launch shows the same notebooks.
+set -euo pipefail
+
+# Resolve symlinks so `chat` can be linked into ~/.local/bin.
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+HERE="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+PORT="${OMP_CHAT_PORT:-3800}"
+READ_ONLY=0
+WINDOW=1
+WORKSPACE=""
+
+for arg in "$@"; do
+  case "$arg" in
+    --read-only|-r) READ_ONLY=1 ;;
+    --no-window|-n) WINDOW=0 ;;
+    -h|--help)
+      sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    -*)
+      echo "unknown flag: $arg" >&2
+      exit 2 ;;
+    *)
+      WORKSPACE="$arg" ;;
+  esac
+done
+
+[[ -n "$WORKSPACE" ]] || WORKSPACE="$PWD"
+if [[ ! -d "$WORKSPACE" ]]; then
+  echo "not a directory: $WORKSPACE" >&2
+  exit 2
+fi
+WORKSPACE="$(cd "$WORKSPACE" && pwd)"
+
+URL="http://127.0.0.1:${PORT}/"
+
+echo "workspace: ${WORKSPACE}"
+if [[ "$READ_ONLY" == "1" ]]; then
+  echo "mode: pure chat (no file access)"
+else
+  echo "mode: chat + read-only file access"
+fi
+
+export PORT OMP_CHAT_CWD="$WORKSPACE"
+export OMP_CHAT_READ_ONLY="$READ_ONLY"
+
+# ── window ──────────────────────────────────────────────────────────
+#
+# Three ways out, best first:
+#
+#   1. A Windows browser via /mnt/c. Under WSL this is the native one: real GPU
+#      compositing and native window chrome, and `--app=` gives a window with no
+#      address bar. It also survives the WSLg quirks that make the in-WSL window
+#      stutter on high-DPI screens.
+#   2. google-chrome in WSL (WSLg/X11).
+#   3. Nothing — print the URL.
+#
+# `--app` also means the window is a separate browser *profile* below, so
+# localStorage (theme, width, model) is its own and never mixes with browsing.
+
+WIN_PROFILE_DIR='C:\Users\%USERNAME%\.ompchat-desktop'
+
+# Waiting for the *window* to close is what keeps the server from outliving it.
+# `start` hands off and exits, so the launcher never sees the browser's pid.
+# Matching on the profile directory is what makes this correct: matching on
+# "any chrome.exe" would see the user's normal browsing and never notice the
+# app window closing, leaving exactly the orphan this is meant to prevent.
+windows_window_alive() {
+  local ps="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+  [[ -x "$ps" ]] || return 1
+  local n
+  n="$("$ps" -NoProfile -Command \
+    "(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='msedge.exe'\" | Where-Object { \$_.CommandLine -like '*ompchat-desktop*' }).Count" \
+    2>/dev/null | tr -d '\r\n ')"
+  [[ "${n:-0}" != "0" && -n "${n:-}" ]]
+}
+
+# One window per machine. Two launches would share the browser profile, and the
+# second `--app` either folds into the first instance or leaves two windows with
+# no way to tell which one the server should follow — the lifetime binding below
+# needs exactly one owner. A lock file would be worse here: it would have to be
+# held across `exec`, so the server child would inherit the descriptor and keep
+# the lock alive after the launcher died. Asking the profile's process directly
+# has no such failure mode.
+if [[ "$WINDOW" == "1" ]] && windows_window_alive 2>/dev/null; then
+  echo "a chat window is already open"
+  echo "close it first, or use --no-window to run a second server"
+  exit 0
+fi
+
+# Windows browsers, in preference order. Paths are probed, not assumed.
+windows_browsers() {
+  local base="/mnt/c/Program Files"
+  local base86="/mnt/c/Program Files (x86)"
+  for p in \
+    "$base/Google/Chrome/Application/chrome.exe" \
+    "$base86/Google/Chrome/Application/chrome.exe" \
+    "$base86/Microsoft/Edge/Application/msedge.exe" \
+    "$base/Microsoft/Edge/Application/msedge.exe"
+  do
+    [[ -x "$p" ]] && printf '%s\n' "$p"
+  done
+}
+
+# Windows sees the same loopback as WSL2 forwards it, so the URL is identical.
+# The flag is passed through cmd to avoid MSYS path mangling of /mnt/c paths.
+launch_windows() {
+  local exe="$1"
+  local win_exe
+  win_exe="$(wslpath -w "$exe" 2>/dev/null)" || return 1
+  # `start` detaches and returns immediately; its exit status says nothing about
+  # whether the browser came up, and under WSL the cmd.exe shim is reaped slowly
+  # enough that waiting on it blocks for minutes. Both are reasons to fire and
+  # forget: whether a window appeared is decided by windows_window_alive instead.
+  ( cmd.exe /c start "" "$win_exe" \
+      --app="$URL" \
+      --window-size=1200,900 \
+      --user-data-dir="$WIN_PROFILE_DIR" \
+      >/dev/null 2>&1 & ) || true
+  return 0
+}
+
+launch_wsl_chrome() {
+  local chrome=""
+  for c in "$HOME/.local/bin/google-chrome" /usr/bin/google-chrome /usr/bin/chromium; do
+    [[ -x "$c" ]] && { chrome="$c"; break; }
+  done
+  [[ -n "$chrome" ]] || return 1
+  setsid "$chrome" --app="$URL" --window-size=1200,900 \
+    --user-data-dir="$HOME/.config/ompchat-desktop" >/dev/null 2>&1 &
+  echo $!
+}
+
+# Prints only the machine token ("windows" or "wsl:<pid>") on stdout; progress
+# goes to stderr so `$(...)` cannot swallow it into the token.
+open_window() {
+  local exe
+  while IFS= read -r exe; do
+    [[ -n "$exe" ]] || continue
+    if launch_windows "$exe"; then
+      echo "window: Windows $(basename "$exe")" >&2
+      echo windows
+      return 0
+    fi
+  done < <(windows_browsers)
+
+  local pid
+  if pid="$(launch_wsl_chrome)"; then
+    echo "window: WSLg google-chrome" >&2
+    echo "wsl:${pid}"
+    return 0
+  fi
+  return 1
+}
+
+# ── lifetime ────────────────────────────────────────────────────────
+
+WINDOW_KIND=""
+
+stop_server() {
+  [[ -n "${SERVER_PID:-}" ]] || return 0
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+}
+
+trap 'stop_server' EXIT INT TERM
+
+# A second launch must reuse the server that is already there: starting another
+# would bind-fail and look like a crash, and worse, could take the running one's
+# window down with it. Only the process that started the server owns its life.
+if curl -fsS --noproxy '*' -o /dev/null "$URL" 2>/dev/null; then
+  echo "already running on port ${PORT}: ${URL}"
+  if [[ "$WINDOW" == "1" ]]; then
+    if ! open_window >/dev/null; then echo "open ${URL} in your browser"; fi
+  fi
+  exit 0
+fi
+
+node "$HERE/server.mjs" &
+SERVER_PID=$!
+
+if [[ "$WINDOW" == "0" ]]; then
+  echo "server only: ${URL}"
+  wait "$SERVER_PID"
+  exit 0
+fi
+
+# Wait until the server actually answers, then open exactly one window. Opening
+# before it listens shows the browser's error page and looks like a broken app.
+for _ in $(seq 1 160); do
+  curl -fsS --noproxy '*' -o /dev/null "$URL" 2>/dev/null && break
+  kill -0 "$SERVER_PID" 2>/dev/null || { echo "server exited during startup" >&2; exit 1; }
+  sleep 0.25
+done
+
+if ! WINDOW_KIND="$(open_window)"; then
+  echo "open ${URL} in your browser"
+  wait "$SERVER_PID"
+  exit 0
+fi
+
+# Block until the window goes away, then take the server down with it. Both
+# branches watch a process, never a fixed timeout: a chat left open all evening
+# must not be killed mid-sentence.
+case "$WINDOW_KIND" in
+  windows)
+    # The browser needs a moment to spawn. `seen` is what makes "never opened"
+    # and "closed again" different cases: without it, a window that closes
+    # during startup looks like a failed launch and leaves a server running with
+    # nothing attached — the exact orphan this whole block exists to prevent.
+    seen=0
+    for _ in $(seq 1 60); do
+      if windows_window_alive; then seen=1; break; fi
+      kill -0 "$SERVER_PID" 2>/dev/null || exit 0
+      sleep 0.5
+    done
+    if [[ "$seen" == "0" ]]; then
+      echo "window did not open; stopping server"
+      stop_server
+      echo "open ${URL} in your browser manually"
+      exit 1
+    fi
+    while windows_window_alive; do
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 2
+    done
+    ;;
+  wsl:*)
+    local_pid="${WINDOW_KIND#wsl:}"
+    while kill -0 "$local_pid" 2>/dev/null; do
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 2
+    done
+    ;;
+esac
+
+echo "window closed, stopping server"
+stop_server

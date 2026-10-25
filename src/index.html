@@ -1,0 +1,2582 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>chat</title>
+<style>
+  :root {
+    --bg: #212121;
+    --side: #171717;
+    --raise: #2f2f2f;
+    --hover: #2a2a2a;
+    --line: #3d3d3d;
+    --fg: #ececec;
+    --muted: #9b9b9b;
+    --accent: #10a37f;
+    --err: #ef4444;
+  }
+  /* Themes are data-attribute driven so the settings panel can swap them
+     without reloading. `auto` follows the OS; the rest are explicit. */
+  :root, [data-theme="dark"] {
+    --bg: #000000;            /* ChatGPT dark canvas */
+    --side: #171717;          /* sidebar */
+    --raise: #212121;         /* composer surface */
+    --hover: #2a2a2a;         /* scroll button */
+    --bubble: #ececec;        /* user bubble, inverted */
+    --bubble-fg: #0d0d0d;
+    --line: #ffffff1a;
+    --fg: #ececec; --muted: #afafaf;
+    --icon: #cdcdcd;          /* action icons */
+    --icon-hover: #ffffff26;  /* white at 15% */
+    --accent: #10a37f; --err: #ef4444;
+    --link: #4da3ff;
+  }
+  [data-theme="light"] {
+    --bg: #ffffff; --side: #f9f9f9; --raise: #ffffff;
+    --hover: #f0f0f0;
+    --bubble: #0d0d0d; --bubble-fg: #ffffff;
+    --line: #e5e5e5;
+    --fg: #0d0d0d; --muted: #5d5d5d;
+    --icon: #5d5d5d; --icon-hover: #00000012;
+    --accent: #0d8a6a; --link: #0b63c5;
+  }
+  [data-theme="midnight"] {
+    --bg: #0f1116; --side: #0a0c10; --raise: #1a1e26;
+    --hover: #171b22; --line: #232935;
+    --fg: #dbe2ec; --muted: #7d8797;
+    --accent: #5b9dff; --link: #78b0ff;
+    --bubble: #dbe2ec; --bubble-fg: #0f1116;
+    --icon: #9aa6b8; --icon-hover: #ffffff1f;
+  }
+  [data-theme="sepia"] {
+    --bg: #f6efdf; --side: #efe6d2; --raise: #e8dcc4;
+    --hover: #e8dcc4; --line: #d8c9ab;
+    --fg: #3b3226; --muted: #7d6f58;
+    --accent: #8a6d3b; --link: #7a5a2a;
+    --bubble: #3b3226; --bubble-fg: #f6efdf;
+    --icon: #7d6f58; --icon-hover: #00000012;
+  }
+  [data-theme="contrast"] {
+    --bg: #000000; --side: #000000; --raise: #141414;
+    --hover: #1f1f1f; --line: #555555;
+    --fg: #ffffff; --muted: #b8b8b8;
+    --accent: #00e08a; --link: #6cc4ff;
+    --bubble: #ffffff; --bubble-fg: #000000;
+    --icon: #ffffff; --icon-hover: #ffffff30;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme]), [data-theme="auto"] {
+      --bg: #ffffff; --side: #f7f7f8; --raise: #ececf1;
+      --hover: #ececf1; --line: #e3e3e8; --fg: #1c1c1e; --muted: #6b6b76;
+      --accent: #0d8a6a; --link: #0b63c5;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  html { overflow-x: hidden; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font-family: var(--font, ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    font-size: var(--fs, 15px);
+    line-height: var(--lh, 1.65);
+    display: flex; height: 100dvh; overflow: hidden;
+    position: relative;
+  }
+
+  /* Density is one variable, so it applies uniformly instead of patching
+     individual rules. */
+  body { --msg-pad: 5px; }
+  body.compact { --msg-pad: 1px; }
+  body.loose { --msg-pad: 12px; }
+  button { font: inherit; color: inherit; }
+
+  /* ---------------- sidebar ---------------- */
+  #sidebar {
+    flex: 0 0 var(--sidew, 260px); background: var(--side); border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; min-width: 0; transition: margin-left .18s ease;
+  }
+  body.collapsed #sidebar { margin-left: calc(-1 * var(--sidew, 260px)); }
+
+  /* Drag strip on the sidebar's right edge. It is 5px wide but only paints a
+     2px line on hover, so it does not read as a border in normal use. */
+  #side-resize {
+    position: absolute; top: 0; bottom: 0; z-index: 30;
+    left: calc(var(--sidew, 260px) - 2px); width: 6px;
+    cursor: col-resize; background: transparent;
+    transition: background .12s, left .18s ease;
+  }
+  #side-resize:hover, #side-resize.dragging { background: var(--accent); }
+  body.collapsed #side-resize { display: none; }
+  /* The collapse button lives inside the sidebar, so a collapsed sidebar would
+     otherwise have no way back — including on narrow screens, which boot
+     collapsed. This floating handle is the return path. */
+  #side-open {
+    position: fixed; top: 10px; left: 10px; z-index: 36;
+    width: 34px; height: 34px; border-radius: 9px;
+    display: none; place-items: center;
+    background: var(--raise); color: var(--fg);
+    border: 1px solid var(--line); cursor: pointer; font-size: 15px;
+    box-shadow: 0 2px 10px #0004;
+  }
+  body.collapsed #side-open { display: grid; }
+  #side-open:hover { background: var(--hover); }
+  /* While dragging, kill text selection and transitions so tracking is exact. */
+  body.resizing { cursor: col-resize; user-select: none; }
+  body.resizing #sidebar, body.resizing #side-resize { transition: none; }
+
+  /* Layout modes. `chat` is the default reading column; `bubble` mimics the
+     chat-app look; `document` drops the rails and uses the full width. */
+  /* Alignment only nudges the column inside the available space; the parent
+     already centres it, so these are offsets rather than full overrides. */
+  body[data-align="left"] #thread-view { align-self: flex-start; }
+  body[data-align="center"] #thread-view { align-self: center; }
+  body[data-align="right"] #thread-view { align-self: flex-end; }
+
+  /* `bubble`: the user's turn gets a rounded surface, like a chat app. */
+  body[data-layout="bubble"] .msg.user .body {
+    background: var(--raise); border-radius: 18px; padding: 9px 14px;
+    box-shadow: 0 1px 3px #0002;
+  }
+  body[data-layout="bubble"] .msg.assistant .body { max-width: 92%; }
+  body[data-layout="bubble"] .msg .acts { opacity: .55; }
+
+  /* `document`: no side treatment, full width, both sides flush left. */
+  body[data-layout="document"] #thread-view { max-width: none; }
+  body[data-layout="document"] .msg { justify-content: flex-start; }
+  body[data-layout="document"] .msg.user .body { max-width: 100%; }
+  body[data-layout="document"] .msg.user .acts { justify-content: flex-start; }
+  #sidebar .head { padding: 10px 10px 8px; display: flex; gap: 8px; align-items: center; }
+  #newchat {
+    flex: 1; display: flex; align-items: center; gap: 8px; background: transparent;
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+    cursor: pointer; font-weight: 550;
+  }
+  #newchat:hover { background: var(--hover); }
+  #newchat .plus { font-size: 16px; line-height: 1; color: var(--muted); }
+  #collapse {
+    flex: 0 0 auto; background: transparent; border: none; color: var(--muted);
+    cursor: pointer; padding: 8px; border-radius: 8px; font-size: 15px;
+  }
+  #collapse:hover { background: var(--hover); color: var(--fg); }
+
+  #side-search {
+    margin: 0 10px 6px; display: flex; align-items: center; gap: 6px;
+    background: var(--raise); border-radius: 9px; padding: 6px 10px;
+  }
+  #side-search input {
+    flex: 1; background: transparent; border: none; outline: none;
+    color: var(--fg); font: inherit; font-size: 13.5px; min-width: 0;
+  }
+  #side-search input::placeholder { color: var(--muted); }
+
+  #threads { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 12px; }
+  #threads .label { font-size: 11.5px; color: var(--muted); padding: 10px 8px 4px; }
+  .thread {
+    display: flex; align-items: center; gap: 6px; padding: 8px 10px;
+    border-radius: 9px; cursor: pointer; font-size: 13.8px;
+  }
+  .thread:hover { background: var(--hover); }
+  .thread.active { background: var(--raise); }
+  .thread .t { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thread .forkmark { color: var(--muted); flex: 0 0 auto; display: flex; align-items: center; }
+  .thread .acts { display: none; gap: 2px; flex: 0 0 auto; }
+  .thread:hover .acts, .thread.active .acts { display: flex; }
+  .thread .acts button {
+    background: transparent; border: none; cursor: pointer; color: var(--muted);
+    padding: 2px 5px; border-radius: 5px; font-size: 12.5px; line-height: 1;
+  }
+  .thread .acts button:hover { background: var(--line); color: var(--fg); }
+  .thread input.rename {
+    flex: 1; background: var(--bg); border: 1px solid var(--accent); border-radius: 6px;
+    color: var(--fg); font: inherit; font-size: 13.8px; padding: 2px 6px; outline: none;
+  }
+  #threads .empty-note { color: var(--muted); font-size: 13px; padding: 14px 10px; }
+
+  #settings-btn {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 9px;
+    background: transparent; border: none; border-top: 1px solid var(--line);
+    padding: 10px 14px; cursor: pointer; color: var(--muted); font-size: 13px;
+    text-align: left;
+  }
+  #settings-btn:hover { background: var(--hover); color: var(--fg); }
+  #settings-btn .gear { font-size: 15px; }
+  body.collapsed #settings-btn .slabel { display: none; }
+
+  #settings-scrim {
+    position: fixed; inset: 0; background: #0006; opacity: 0; pointer-events: none;
+    transition: opacity .16s ease; z-index: 60;
+  }
+  #settings-scrim.open { opacity: 1; pointer-events: auto; }
+  #settings {
+    position: fixed; top: 0; right: 0; height: 100dvh; width: 400px; max-width: 94vw;
+    background: var(--side); border-left: 1px solid var(--line); z-index: 61;
+    display: flex; flex-direction: column;
+    transform: translateX(102%); transition: transform .2s ease;
+  }
+  #settings.open { transform: none; }
+  .set-head {
+    flex: 0 0 auto; display: flex; align-items: center; padding: 14px 16px;
+    border-bottom: 1px solid var(--line); font-weight: 600;
+  }
+  .set-head button {
+    margin-left: auto; background: transparent; border: none; cursor: pointer;
+    color: var(--muted); font-size: 15px; padding: 4px 8px; border-radius: 6px;
+  }
+  .set-head button:hover { background: var(--hover); color: var(--fg); }
+  .set-body { flex: 1 1 auto; overflow-y: auto; padding: 6px 16px 18px; }
+  .set-foot {
+    flex: 0 0 auto; border-top: 1px solid var(--line); padding: 10px 16px;
+    display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted);
+  }
+  .set-foot button {
+    background: transparent; border: 1px solid var(--line); border-radius: 8px;
+    padding: 5px 10px; cursor: pointer; font-size: 12px; color: var(--fg);
+  }
+  .set-foot button:hover { background: var(--hover); }
+
+  body.hide-thoughts details.thought { display: none; }
+  body.hide-tools .tool { display: none; }
+  .ts {
+    display: none; font-size: .68em; color: var(--muted);
+    margin-left: 8px; vertical-align: baseline; user-select: none;
+  }
+  body.show-ts .msg .ts { display: inline; }
+  /* the inline timestamp belongs on the text line, so keep it out of flow */
+  .msg .body > .ts { float: right; }
+
+  .set-group { padding: 14px 0 6px; }
+  .set-group > h3 {
+    margin: 0 0 10px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .set-row {
+    display: flex; align-items: center; gap: 12px; padding: 7px 0; font-size: 13.5px;
+  }
+  .set-row > label { flex: 1 1 auto; min-width: 0; }
+  .set-row .hint3 { color: var(--muted); font-size: 11.5px; display: block; }
+  .set-row select, .set-row input[type="number"] {
+    background: var(--raise); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 8px; font-size: 12.5px; min-width: 130px;
+  }
+  .set-row input[type="range"] { width: 150px; accent-color: var(--accent); }
+  .set-row input[type="text"] {
+    background: var(--raise); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 9px; font-size: 12.5px; width: 100%;
+  }
+
+  .switch {
+    position: relative; width: 38px; height: 22px; flex: 0 0 auto;
+    background: var(--raise); border: 1px solid var(--line); border-radius: 999px;
+    cursor: pointer; transition: background .15s ease;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 50%; background: var(--muted); transition: transform .15s ease, background .15s ease;
+  }
+  .switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+  .switch[aria-checked="true"]::after { transform: translateX(16px); background: #fff; }
+
+  .swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+  .swatch {
+    width: 30px; height: 30px; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; position: relative;
+  }
+  .swatch[aria-checked="true"] { border-color: var(--fg); }
+  .swatch span {
+    position: absolute; inset: 3px; border-radius: 50%;
+  }
+
+  .theme-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tcard {
+    background: transparent; color: var(--fg); text-align: left;
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px;
+    cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 12.5px;
+  }
+  .tcard:hover { background: var(--hover); }
+  .tcard[aria-checked="true"] { border-color: var(--accent); }
+  .tcard .dot2 { width: 14px; height: 14px; border-radius: 50%; flex: 0 0 auto; }
+
+  /* ---------------- main ---------------- */
+  #main {
+    flex: 1 1 auto; display: flex; flex-direction: column;
+    min-width: 0; position: relative;
+  }
+  @media (max-width: 560px) {
+    #ws-btn .wsname { max-width: 78px; }
+    #model-btn .pname { display: none; }
+    #model-btn .mname { max-width: 110px; }
+  }
+  /* With no top bar, both controls float over the thread's top corners so the
+     reading column keeps the full window height. */
+  #topbar .spacer { flex: 1; }
+
+  #ws-btn {
+    display: flex; align-items: center; gap: 7px; background: transparent;
+    border: 1px solid var(--line); border-radius: 9px; padding: 6px 11px;
+    cursor: pointer; font-size: 12.5px; max-width: 34vw; margin-right: 8px;
+  }
+  #ws-btn:hover { background: var(--hover); }
+  #ws-btn .wslabel { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  #ws-btn .wsname {
+    font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #ws-btn .caret { color: var(--muted); font-size: 9px; }
+  #ws-menu {
+    position: absolute; left: 0; bottom: calc(100% + 10px); z-index: 60;
+    width: 420px; max-width: 92vw; max-height: 60vh; overflow-y: auto;
+    background: var(--side); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 14px 44px #0008; padding: 6px; display: none;
+  }
+  #ws-menu.open { display: block; }
+  #ws-menu .hint2 { color: var(--muted); font-size: 11.5px; padding: 8px 10px 4px; }
+  #ws-menu .ws {
+    padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 12.5px;
+    font-family: ui-monospace, Menlo, monospace; display: flex; gap: 8px; align-items: center;
+  }
+  #ws-menu .ws:hover { background: var(--hover); }
+  #ws-menu .ws.sel { background: var(--raise); }
+  #ws-menu .ws .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  #ws-menu input {
+    width: 100%; background: var(--raise); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; color: var(--fg); font-size: 12.5px;
+    font-family: ui-monospace, Menlo, monospace; outline: none; margin: 4px 0 6px;
+  }
+  #ws-menu input:focus { border-color: var(--muted); }
+
+  #model-wrap { position: relative; }
+  #model-btn {
+    display: flex; align-items: center; gap: 8px; background: var(--raise);
+    border: 1px solid var(--line); border-radius: 9px; padding: 7px 12px;
+    cursor: pointer; max-width: 60vw; font-size: 13.5px;
+  }
+  #model-btn:hover { border-color: var(--muted); }
+  #model-btn .pname { color: var(--muted); font-size: 12px; }
+  #model-btn .mname { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #model-btn .caret { color: var(--muted); font-size: 10px; }
+  #model-menu {
+    position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 60;
+    width: 380px; max-width: 90vw; max-height: 66vh; overflow: hidden;
+    background: var(--side); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 14px 44px #0008; padding: 6px; display: none;
+  }
+  #model-menu.open { display: flex; flex-direction: column; }
+  #model-menu .search {
+    position: sticky; top: 0; z-index: 2; background: var(--side);
+    padding: 4px 6px 8px; border-bottom: 1px solid var(--line); margin-bottom: 2px;
+  }
+  #model-menu .search input {
+    width: 100%; background: var(--raise); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; color: var(--fg);
+    font: inherit; font-size: 13px; outline: none;
+  }
+  #model-menu .search input:focus { border-color: var(--muted); }
+  #model-menu .list { overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+  #model-menu .nomatch { color: var(--muted); font-size: 13px; padding: 16px 12px; }
+  #model-menu .grp {
+    font-size: 11.5px; color: var(--muted); padding: 9px 10px 4px;
+    position: sticky; top: 0; background: var(--side); z-index: 1;
+    display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+  }
+  #model-menu .grp:hover { color: var(--fg); }
+  #model-menu .grp .caret2 { font-size: 9px; width: 9px; }
+  #model-menu .grp .gname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #model-menu .grp .cnt { background: var(--raise); border-radius: 20px; padding: 0 7px; font-size: 10.5px; }
+  #model-menu .opt {
+    padding: 6px 10px; border-radius: 8px; cursor: pointer;
+    display: flex; align-items: center; gap: 6px; font-size: 13.5px;
+  }
+  #model-menu .opt:hover { background: var(--hover); }
+  #model-menu .opt.sel { background: var(--raise); }
+  /* Rows whose base model also exists on other channels stay visually grouped. */
+  #model-menu .opt.sub .n { color: var(--fg); opacity: .92; }
+  #model-menu .opt .n {
+    flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.8px;
+  }
+  #model-menu .opt .tag {
+    color: var(--muted); font-size: 10px; background: var(--raise);
+    border: 1px solid var(--line); border-radius: 4px; padding: 0 4px;
+    flex: 0 0 auto; line-height: 1.5; white-space: nowrap;
+  }
+  #model-menu .opt .ctx { color: var(--muted); font-size: 10.5px; flex: 0 0 auto; min-width: 30px; text-align: right; }
+  #model-menu .opt .think { color: var(--accent); font-size: 9px; flex: 0 0 auto; width: 9px; }
+  #model-menu .opt .tick { color: var(--accent); font-size: 12px; flex: 0 0 auto; width: 12px; }
+  #model-menu .grp .cnt { background: var(--raise); border-radius: 20px; padding: 0 7px; font-size: 10.5px; }
+  #model-menu .grp { cursor: default; }
+
+  #scroller-wrap {
+    position: relative; flex: 1 1 auto; min-height: 0;
+    display: flex; padding-left: 16px; padding-right: 16px;
+  }
+  #scroller {
+    flex: 1 1 auto; overflow-y: auto; scroll-behavior: smooth;
+    display: flex; flex-direction: column; align-items: center;
+    /* A message leaving the viewport fades instead of ending on a hard slice
+       where it passes under the top rail. */
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+  }
+
+  /* Floating jump-to-latest, shown only when the user has scrolled away. */
+  #to-bottom {
+    position: absolute; left: 50%; transform: translateX(-50%) translateY(6px);
+    bottom: 12px; width: 30px; height: 30px; border-radius: 50%;
+    background: var(--raise); color: var(--fg); border: 1px solid var(--line);
+    cursor: pointer; display: grid; place-items: center; font-size: 14px;
+    opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s;
+    box-shadow: 0 2px 10px #0004; z-index: 5;
+  }
+  #to-bottom.show { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+  #to-bottom:hover { background: var(--hover); }
+  /* ChatGPT centres the thread at max-w-3xl with generous top space. */
+  /* min-height lets the empty state push its heading down to the composer
+     instead of floating mid-screen. */
+  /* One column width shared by the thread and the composer, so their left
+     edges line up exactly. Inner padding provides the gutters. */
+  #thread-view {
+    width: 100%; max-width: var(--colw, 1100px); margin: 0;
+    /* Top padding clears the floating rail cluster (30px + 2*10px offset + a
+       little air) so no message is ever drawn underneath it. */
+    padding: 52px 0 16px;
+    min-height: 100%; display: flex; flex-direction: column; flex: 0 0 auto;
+    /* Messages that scroll up dissolve into the top rail rather than being cut
+       off mid-bubble by a hard edge. */
+
+  }
+  #thread-view > .msg { flex: 0 0 auto; }
+  #thread-view > .empty { flex: 1 1 auto; }
+
+
+
+  /* ══════════════════ left tabs ══════════════════ */
+  /* The notebook index lives in the sidebar, behind a tab, instead of taking a
+     permanent column: you look at notes or at conversations, not both at once. */
+  .ltabs { display: flex; gap: 2px; flex: 1; }
+  .ltab {
+    padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 600;
+    color: var(--muted); border: none; background: transparent; cursor: pointer;
+  }
+  .ltab:hover { background: var(--hover); color: var(--fg); }
+  .ltab.on { background: var(--raise); color: var(--fg); }
+  .lpane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .lpane[hidden] { display: none; }
+  .head2 { padding: 2px 10px 8px; display: flex; }
+  #nb-new {
+    flex: 1; display: flex; align-items: center; gap: 8px; background: transparent;
+    border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+    cursor: pointer; font-weight: 550; font-size: 13px; color: var(--fg);
+  }
+  #nb-new:hover { background: var(--hover); }
+  #nb-new .plus { font-size: 16px; line-height: 1; color: var(--muted); }
+
+  /* ══════════════════ note body (on demand) ══════════════════ */
+  #note-pane {
+    flex: 0 0 var(--notew, 420px); background: var(--side);
+    border-left: 1px solid var(--line);
+    display: flex; flex-direction: column; min-width: 0; position: relative;
+  }
+  #note-pane[hidden] { display: none; }
+
+  /* Same affordance as the sidebar's drag strip: invisible until hovered, so it
+     never reads as a second border. */
+  /* Only on narrow screens, where the note overlays the chat instead of
+     sharing the row. A sibling of the pane, so it never covers the note. */
+  #note-scrim { display: none; }
+  @media (max-width: 1080px) {
+    body.note-open #note-scrim {
+      display: block; position: fixed; inset: 0; z-index: 39; background: #0007;
+    }
+  }
+
+  #note-grip {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 7px;
+    cursor: col-resize; z-index: 5; background: transparent;
+    transition: background .12s;
+  }
+  #note-grip:hover, #note-grip.on { background: var(--accent); }
+
+  .np-head {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+    padding: 11px 10px 8px 14px; min-height: 44px;
+  }
+  .ib {
+    width: 26px; height: 26px; border: none; border-radius: 7px;
+    background: transparent; color: var(--muted); cursor: pointer;
+    display: grid; place-items: center; font-size: 15px; line-height: 1;
+  }
+  .ib:hover { background: var(--icon-hover); color: var(--fg); }
+
+  #nb-list { flex: 1 1 auto; overflow-y: auto; padding: 2px 8px 10px; }
+  .nb-row {
+    display: flex; align-items: center; gap: 6px; padding: 7px 8px;
+    border-radius: 8px; cursor: pointer; font-size: 12.8px; font-weight: 600;
+  }
+  .nb-row:hover { background: var(--hover); }
+  .nb-row .car {
+    width: 11px; display: grid; place-items: center; color: var(--muted);
+    font-size: 9px; transition: transform .14s;
+  }
+  .nb-row.open .car { transform: rotate(90deg); }
+  .nb-row .cnt { margin-left: auto; font-size: 10.5px; color: var(--muted); font-weight: 400; }
+  .nb-notes { margin: 1px 0 6px 11px; padding-left: 7px; border-left: 1px solid var(--line); }
+  .nb-notes[hidden] { display: none; }
+  .note-row {
+    display: flex; align-items: center; gap: 7px; padding: 6px 8px;
+    border-radius: 7px; cursor: pointer; font-size: 12.6px; color: var(--muted);
+    min-width: 0;
+  }
+  .note-row:hover { background: var(--hover); color: var(--fg); }
+  .note-row.on { background: var(--raise); color: var(--fg); }
+  .note-row .dot {
+    width: 5px; height: 5px; border-radius: 50%; background: var(--line);
+    flex: 0 0 auto;
+  }
+  .note-row.on .dot { background: var(--accent); }
+  .note-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .np-empty { color: var(--muted); font-size: 12px; padding: 14px 10px; line-height: 1.6; }
+
+  /* editor */
+  #ed-title {
+    flex: 1; min-width: 0; font-size: 13.5px; font-weight: 650;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ed-meta {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+    padding: 0 14px 9px; font-size: 11px; color: var(--muted);
+    border-bottom: 1px solid var(--line);
+  }
+  .seg { display: flex; background: var(--raise); border-radius: 8px; padding: 2px; gap: 1px; }
+  .seg button {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer;
+  }
+  .seg button.on { background: var(--bg); color: var(--fg); }
+  .ed-body { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; min-height: 0; }
+  #ed-input {
+    flex: 1 1 auto; width: 100%; border: none; outline: none; resize: none;
+    background: transparent; color: var(--fg); display: block;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 13.5px; line-height: 1.75; padding: 14px 16px 60px;
+  }
+  #ed-input::placeholder { color: var(--muted); }
+  #ed-preview { display: none; padding: 14px 16px 60px; font-size: 14px; line-height: 1.75; }
+  body.preview #ed-input { display: none; }
+  body.preview #ed-preview { display: block; }
+  #ed-preview h1 { font-size: 19px; margin: 0 0 12px; }
+  #ed-preview h2 { font-size: 15.5px; margin: 20px 0 7px; }
+  #ed-preview p { margin: 0 0 9px; }
+  #ed-preview ul { margin: 7px 0; padding-left: 20px; }
+  #ed-preview pre {
+    background: var(--raise); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 12px; overflow-x: auto; margin: 9px 0;
+  }
+  #ed-preview blockquote {
+    margin: 9px 0; padding: 2px 0 2px 11px;
+    border-left: 2px solid var(--accent); color: var(--muted);
+  }
+
+  /* Sources attach to the note, under its text: they are a footnote to the
+     note, not a column of their own. */
+  #src-panel {
+    flex: 0 0 auto; border-top: 1px solid var(--line);
+    padding: 8px 14px 12px; max-height: 34%; overflow-y: auto;
+  }
+  .src-head {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 10.5px; color: var(--muted); margin-bottom: 5px;
+  }
+  .src-head b { color: var(--fg); font-weight: 600; }
+  .src-head .ib { margin-left: auto; width: 22px; height: 22px; font-size: 13px; }
+  .src-row {
+    display: flex; align-items: center; gap: 8px; padding: 5px 6px;
+    border-radius: 7px; font-size: 11.8px; cursor: pointer; min-width: 0;
+  }
+  .src-row:hover { background: var(--hover); }
+  .src-row .k {
+    flex: 0 0 auto; width: 17px; height: 17px; border-radius: 4px;
+    display: grid; place-items: center; background: var(--raise);
+    color: var(--muted); font-size: 9px; text-transform: uppercase;
+  }
+  .src-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .src-row .x { opacity: 0; color: var(--muted); }
+  .src-row:hover .x { opacity: 1; }
+
+  /* No avatars or role labels: alignment says who spoke. The user sits on the
+     right, the assistant on the left, and each message keeps its own action
+     row underneath. Sizes are in em so they follow the reading size. */
+  .msg {
+    display: flex; flex-direction: column; align-items: flex-start;
+    padding: var(--msg-pad, 10px) 0;
+  }
+  .msg.user { align-items: flex-end; }
+  /* Assistant turns sit directly on the canvas; the 2rem gap between turns is
+     what separates them, not a card. */
+  .msg.assistant { padding-top: 0; }
+  #thread-view > .msg + .msg { margin-top: 14px; }
+  #thread-view > .msg.user + .msg.assistant { margin-top: 22px; }
+  .msg .body { min-width: 0; max-width: 100%; width: fit-content; }
+  /* High-contrast bubble, exactly as chatgpt.com renders a user turn. */
+  .msg.user .body {
+    max-width: 70%; align-items: flex-end;
+    background: var(--bubble); color: var(--bubble-fg);
+    border-radius: 22px; padding: 10px 16px;
+    line-height: 1.5;
+  }
+  /* The bubble inverts its surface, so the text inside must invert too —
+     otherwise light-on-light makes the user's own words invisible. */
+  .msg.user .text, .msg.user .text p, .msg.user .text strong,
+  .msg.user .text em, .msg.user .text li, .msg.user .text h1,
+  .msg.user .text h2, .msg.user .text h3 { color: var(--bubble-fg); }
+  .msg.user .text a { color: inherit; text-decoration: underline; border: none; }
+  .msg.user .text code {
+    background: color-mix(in srgb, var(--bubble-fg) 12%, transparent);
+    color: inherit;
+  }
+  .msg.user .text { color: var(--fg); }
+  .msg .body { display: flex; flex-direction: column; }
+  .msg .text {
+    white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere;
+    font-size: 1em;
+  }
+  .msg .text a { color: #4da3ff; text-decoration: none; border-bottom: 1px solid #4da3ff55; }
+  .msg .text a:hover { border-bottom-color: #4da3ff; }
+  .msg .text code {
+    background: var(--raise); padding: 1.5px 5px; border-radius: 4px;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9em;
+  }
+  .msg .text pre {
+    background: var(--side); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; overflow-x: auto; margin: 10px 0;
+  }
+  .msg .text pre code { background: none; padding: 0; font-size: .86em; }
+  .msg .text pre[data-lang]::before {
+    content: attr(data-lang); display: block; font-size: .72em;
+    color: var(--muted); margin-bottom: 6px; text-transform: lowercase;
+  }
+
+  /* Headings get real hierarchy — the reference UIs lean on this heavily. */
+  .msg .text h1, .msg .text h2, .msg .text h3,
+  .msg .text h4, .msg .text h5, .msg .text h6 {
+    margin: 1.1em 0 .45em; line-height: 1.35; font-weight: 650;
+  }
+  .msg .text h1 { font-size: 1.5em; }
+  .msg .text h2 { font-size: 1.3em; }
+  .msg .text h3 { font-size: 1.14em; }
+  .msg .text h4, .msg .text h5, .msg .text h6 { font-size: 1em; }
+  .msg .text > :first-child { margin-top: 0; }
+  .msg .text > :last-child { margin-bottom: 0; }
+
+  .msg .text p { margin: 0 0 .7em; }
+  .msg .text ul, .msg .text ol { margin: 0 0 .7em; padding-left: 1.5em; }
+  .msg .text li { margin: .2em 0; }
+  .msg .text li > ul, .msg .text li > ol { margin: .2em 0; }
+  .msg .text blockquote {
+    margin: .7em 0; padding: .1em 0 .1em .9em;
+    border-left: 3px solid var(--line); color: var(--muted);
+  }
+  .msg .text hr { border: none; border-top: 1px solid var(--line); margin: 1.1em 0; }
+  .msg .text img {
+    max-width: 100%; height: auto; border-radius: 10px;
+    display: block; margin: .7em 0; border: 1px solid var(--line);
+  }
+  .tbl { overflow-x: auto; margin: .7em 0; }
+  .msg .text table { border-collapse: collapse; font-size: .94em; min-width: 50%; }
+  .msg .text th, .msg .text td {
+    border: 1px solid var(--line); padding: .38em .7em; text-align: left;
+  }
+  .msg .text th { background: var(--raise); font-weight: 600; }
+
+  .tool {
+    border: 1px solid var(--line); border-radius: 10px; margin: 8px 0;
+    background: var(--side); overflow: hidden; font-size: 12.5px;
+  }
+  .tool .head { display: flex; align-items: center; gap: 8px; padding: 7px 11px; cursor: pointer; }
+  .tool .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .tool[data-status="in_progress"] .dot { background: #eab308; animation: pulse 1s infinite; }
+  .tool[data-status="completed"] .dot { background: var(--accent); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .tool .name { font-family: ui-monospace, Menlo, monospace; color: var(--muted); }
+  .tool .state { margin-left: auto; color: var(--muted); font-size: 11px; }
+  .tool pre {
+    margin: 0; padding: 9px 11px; border-top: 1px solid var(--line);
+    max-height: 280px; overflow: auto; font-size: 11.5px; line-height: 1.45;
+    font-family: ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
+  }
+
+  details.thought {
+    border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px;
+    margin: 8px 0; color: var(--muted); font-size: 13px;
+  }
+  details.thought summary { cursor: pointer; user-select: none; }
+  details.thought .inner { white-space: pre-wrap; margin-top: 8px; opacity: .9; }
+
+  /* Actions sit on one row underneath the message, aligned with the side the
+     message is on, and only appear on hover. */
+  /* Actions sit below the text in normal flow and are always laid out, so the
+     scroll area can reach them; only opacity changes on hover, which never
+     reflows the column. The height is reserved via the row below. */
+  /* ChatGPT action bar: 32px square icon buttons, 8px radius, hover only paints
+     a translucent background. Assistant actions are always visible; the user's
+     own turn reveals them on hover. */
+  /* Actions belong to the message column, below the bubble. */
+  .msg .acts {
+    display: flex; flex-direction: row; gap: 0; align-items: center;
+    height: 32px; margin-top: 2px;
+  }
+  .msg.user .acts { opacity: 0; transition: opacity .12s; }
+  .msg.user:hover .acts, .msg.user .acts:focus-within { opacity: 1; }
+  .msg .acts button {
+    width: 32px; height: 32px; padding: 0; border: none; border-radius: 8px;
+    background: transparent; color: var(--icon); cursor: pointer;
+    display: grid; place-items: center;
+    transition: background .12s, color .12s;
+  }
+  .msg .acts button:hover { background: var(--icon-hover); }
+  .msg .acts svg { width: 19px; height: 19px; stroke: currentColor; fill: none;
+                   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .msg .acts button:hover { background: var(--raise); color: var(--fg); }
+
+  .msg.editing .text { display: none; }
+  .edit-box { display: none; }
+  .msg.editing .edit-box { display: block; }
+  .edit-box textarea {
+    width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; font: inherit; resize: vertical;
+    min-height: 80px; outline: none;
+  }
+  .edit-box textarea:focus { border-color: var(--accent); }
+  .edit-box .row { display: flex; gap: 8px; margin-top: 8px; }
+  .edit-box button {
+    border-radius: 8px; padding: 6px 14px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--raise);
+  }
+  .edit-box button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+
+  #composer-wrap {
+    flex: 0 0 auto; padding: 0 var(--gutter, 16px) 10px;
+    background: var(--bg); position: relative; z-index: 20;
+  }
+  /* Both wrappers use identical horizontal padding, so the 768px columns inside
+     them start at the same x — this is what makes composer and messages align. */
+  /* Same affordance as the sidebar handle, on the conversation column's edge. */
+  #col-resize {
+    position: absolute; top: 0; bottom: 0; z-index: 30;
+    left: calc(50% + var(--colw, 1100px) / 2 - 3px);
+    width: 6px; cursor: col-resize; background: transparent;
+    transition: background .12s, left .18s ease;
+  }
+  #col-resize:hover, #col-resize.dragging { background: var(--accent); }
+  body[data-align="left"] #col-resize { display: none; }
+
+  #composer {
+    max-width: var(--colw, 1100px); margin: 0 auto; box-sizing: border-box;
+    width: 100%; position: relative; overflow: visible; background: var(--raise);
+    border: 1px solid var(--line); border-radius: 28px;
+    padding: 8px 8px 8px 12px; display: flex; align-items: flex-end; gap: 4px;
+  }
+  [data-theme="dark"] #composer { border-color: transparent; }
+  #composer:focus-within { border-color: var(--muted); }
+  /* Both pickers live inside the composer pill as quiet chips: workspace on the
+     left of "+", model on the left of send. They only tint on hover. */
+  #composer #ws-wrap, #composer #model-wrap { position: relative; flex: 0 0 auto; }
+  #composer #ws-btn, #composer #model-btn {
+    display: flex; align-items: center; gap: 5px; background: transparent;
+    border: none; border-radius: 999px; padding: 5px 8px;
+    cursor: pointer; font-size: 12px; color: var(--muted);
+    max-width: 26vw; min-width: 0;
+  }
+  #composer #ws-btn:hover, #composer #model-btn:hover {
+    background: var(--icon-hover); color: var(--fg);
+  }
+  #composer #ws-btn .wsname, #composer #model-btn .mname {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+  }
+  #composer #model-btn .mname { color: var(--fg); }
+  #composer .caret { font-size: 8px; opacity: .7; }
+
+
+  #input {
+    flex: 1 1 auto; min-width: 0; resize: none; border: none; outline: none; background: transparent;
+    color: var(--fg); font: inherit; max-height: 200px; line-height: 1.5; padding: 6px 0;
+  }
+  #send {
+    flex: 0 0 auto; width: 36px; height: 36px; border-radius: 50%; border: none;
+    background: var(--bubble); color: var(--bubble-fg); cursor: pointer;
+    font-size: 20px; display: grid; place-items: center;
+    transition: opacity .15s;
+  }
+  #send::before { content: "\2191"; }      /* ↑ */
+  #send.stop::before { content: ""; }
+  #send.stop { background: var(--err); color: #fff; }
+  #send:disabled { opacity: .3; cursor: default; }
+  #send:disabled { opacity: .3; cursor: default; }
+  #send.stop { background: var(--err); color: #fff; }
+  #hint {
+    max-width: 768px; margin: 8px auto 0; text-align: center;
+    font-size: 11.5px; color: var(--muted); min-height: 16px;
+  }
+  .typing::after { content: "▍"; animation: blink 1s step-end infinite; color: var(--muted); }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* ChatGPT: heading 24px/400, sitting above the vertical centre (pb-16vh). */
+  /* Heading + prompt chips sit just above the composer, leaving the upper area
+     empty the way chatgpt.com does on a fresh thread. */
+  .empty {
+    max-width: 768px; margin: 0 auto; text-align: center; color: var(--muted);
+    min-height: 100%; display: flex; flex-direction: column;
+    justify-content: flex-end; align-items: center; gap: 20px;
+    padding-bottom: 28px;
+  }
+  .empty h1 { color: var(--fg); font-size: 24px; font-weight: 400; line-height: 1.2; margin: 0; }
+  .empty .chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  .empty .chips button {
+    background: transparent; border: 1px solid var(--line); border-radius: 20px;
+    padding: 8px 16px; cursor: pointer; font-size: 13.5px; color: var(--fg);
+  }
+  .empty .chips button:hover { background: var(--raise); }
+
+  #backdrop { position: fixed; inset: 0; background: #0007; z-index: 30; display: none; }
+  #backdrop.show { display: block; }
+
+  @media (max-width: 760px) {
+    #sidebar {
+      position: fixed; inset: 0 auto 0 0; z-index: 35;
+      width: 86vw; max-width: 300px; flex-basis: auto;
+    }
+    body.collapsed #sidebar { margin-left: 0; transform: translateX(-102%); }
+    #model-menu { width: 92vw; }
+    /* Narrow screens: shrink the outer gutter for both columns at once. Longhands
+     beat the base shorthand, so this reaches the wrappers reliably. */
+  #scroller-wrap { padding-left: 12px; padding-right: 12px; }
+  #composer-wrap { padding-left: 12px; padding-right: 12px; }
+  }
+  /* Narrow screens: three columns cannot share the row, so the note floats over
+     the chat instead of squeezing it. Placed after the base rules on purpose —
+     same specificity, so source order decides. */
+  @media (max-width: 1080px) {
+    #note-pane {
+      position: fixed; top: 0; right: 0; bottom: 0; z-index: 40;
+      width: min(var(--notew, 420px), 92vw); flex: 0 0 auto;
+      box-shadow: -12px 0 32px #0007;
+    }
+    #note-grip { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="side-resize" title="拖拽调整宽度，双击重置"></div>
+<button id="side-open" title="展开侧栏" aria-label="展开侧栏">☰</button>
+<aside id="sidebar">
+  <div class="head">
+    <div class="ltabs">
+      <button class="ltab on" data-ltab="chat">对话</button>
+      <button class="ltab" data-ltab="notes">笔记</button>
+    </div>
+    <button id="collapse" title="收起侧栏">‹</button>
+  </div>
+
+  <div class="lpane" id="lpane-chat">
+    <div class="head2">
+      <button id="newchat"><span class="plus">＋</span> 新对话</button>
+    </div>
+    <div id="side-search">
+      <input id="search" type="text" placeholder="搜索对话" autocomplete="off" />
+    </div>
+    <div id="threads"><div class="empty-note">还没有对话</div></div>
+  </div>
+
+  <div class="lpane" id="lpane-notes" hidden>
+    <div class="head2">
+      <button id="nb-new"><span class="plus">＋</span> 新建笔记</button>
+    </div>
+    <div id="nb-list"></div>
+  </div>
+
+  <button id="settings-btn" title="设置">
+    <span class="gear">⚙</span><span class="slabel">设置</span>
+  </button>
+</aside>
+
+<div id="settings-scrim"></div>
+<aside id="settings" aria-hidden="true">
+  <div class="set-head">
+    <span>设置</span>
+    <button id="settings-close" title="关闭">✕</button>
+  </div>
+  <div class="set-body" id="settings-body"></div>
+  <div class="set-foot">
+    <button id="settings-reset">恢复默认</button>
+    <span id="settings-note"></span>
+  </div>
+</aside>
+
+<div id="backdrop"></div>
+
+<div id="note-scrim"></div>
+
+<div id="main">
+  <div id="col-resize" title="拖拽调整对话区宽度，双击重置"></div>
+  <div id="scroller-wrap">
+    <div id="scroller"><div id="thread-view"></div></div>
+    <button id="to-bottom" title="回到底部">↓</button>
+  </div>
+
+  <div id="composer-wrap">
+    <div id="composer">
+      <div id="ws-wrap">
+        <button id="ws-btn" title="选择工作区">
+          <span class="wsname" id="ws-name">—</span>
+          <span class="caret">▼</span>
+        </button>
+        <div id="ws-menu"></div>
+      </div>
+      <textarea id="input" rows="1" placeholder="有什么可以帮你？" autofocus></textarea>
+      <div id="model-wrap">
+        <button id="model-btn" title="选择模型">
+          <span class="mname" id="cur-model">加载中…</span>
+          <span class="caret">▼</span>
+        </button>
+        <div id="model-menu"></div>
+      </div>
+      <button id="send" title="发送" aria-label="发送"></button>
+    </div>
+    <div id="hint"></div>
+  </div>
+</div>
+
+<!-- Note body: opens on demand from the notes tab, closes back to nothing. -->
+<aside id="note-pane" hidden>
+  <div id="note-grip" title="拖拽调整宽度"></div>
+  <div class="np-head ed">
+    <span id="ed-title">未选择笔记</span>
+    <button class="ib" id="note-close" title="关闭">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="ed-meta">
+    <div class="seg">
+      <button data-mode="edit" class="on">编辑</button>
+      <button data-mode="preview">预览</button>
+    </div>
+    <span id="ed-state"></span>
+    <span id="ed-count" style="margin-left:auto"></span>
+  </div>
+  <div class="ed-body">
+    <textarea id="ed-input" spellcheck="false" placeholder="在这里粘贴或书写笔记…"></textarea>
+    <div id="ed-preview"></div>
+  </div>
+  <div id="src-panel">
+    <div class="src-head">
+      <span>来源 <b id="src-count">0</b></span>
+      <button class="ib" id="src-add" title="添加来源">＋</button>
+    </div>
+    <div id="src-list"></div>
+  </div>
+</aside>
+
+<script type="module">
+import { initialState, reduce } from "./kernel.js";
+import { api, readJSON, writeJSON, PINNED_KEY, SETTINGS_KEY, MODEL_KEY } from "./io.js";
+import { renderChrome, renderThreads, renderNotebooks, renderNoteHead, renderSources, escapeHtml } from "./view.js";
+
+const $ = (s) => document.querySelector(s);
+const view = $("#thread-view");
+const scroller = $("#scroller");
+const input = $("#input");
+const sendBtn = $("#send");
+const hint = $("#hint");
+const threadList = $("#threads");
+const modelMenu = $("#model-menu");
+
+/* ------------------------------------------------------------------ state */
+
+/* Thread list and selection now live in `state` (kernel.js). These two names
+   stay as read-only views for the chat/send path, which is outside this
+   refactor's blast radius; they are recomputed from state, never assigned. */
+const currentId = () => state.ui.currentThread;
+const filter = () => state.ui.filter;
+let modelGroups = [];
+let selectedModel = localStorage.getItem("omp-chat-model") || "";
+let inflight = false;
+let stopRequested = false;
+let lastUserText = "";
+let menuQuery = "";
+// Which model groups the user has opened. Stored inverted (expanded, not
+// collapsed) so that fewer ids need saving: the default is "all collapsed".
+let expandedGroups = new Set(JSON.parse(localStorage.getItem("chat.modelExpanded") || "[]"));
+const saveExpanded = () => {
+  try { localStorage.setItem("chat.modelExpanded", JSON.stringify([...expandedGroups])); } catch {}
+};
+let workspaces = { current: "", readOnly: false, workspaces: [] };
+let activeWorkspace = "";
+
+const isMobile = () => matchMedia("(max-width: 760px)").matches;
+
+/* ------------------------------------------------------------------ markdown */
+
+
+// Block-level markdown. The previous version only did headings as bold
+// paragraphs and had no lists, quotes, tables or images, so real answers (which
+// are mostly nested lists) looked like a wall of text. Everything here is
+// line-oriented and produces real semantic tags; code fences are extracted
+// first so their contents are never parsed as markdown.
+function md(src) {
+  const fences = [];
+  let text = src.replace(/```([\w+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const l = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
+    fences.push(`<pre${l}><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+    return `\u0000F${fences.length - 1}\u0000`;
+  });
+
+  const inline = (t) => {
+    let out = escapeHtml(t);
+    out = out.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    out = out.replace(/!\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<img src="$2" alt="$1" loading="lazy" referrerpolicy="no-referrer">');
+    out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+    out = out.replace(/(^|[\s(])(https?:\/\/[^\s<>"')]+)/g,
+      '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>');
+    out = out.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    // Markdown requires the emphasis to hug its text, so "* a *" stays literal.
+    out = out.replace(/(^|[^*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?!\*)/g, "$1<em>$2</em>");
+    out = out.replace(/(^|[^_\w])_([^_\n]+)_(?!\w)/g, "$1<em>$2</em>");
+    out = out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+    return out;
+  };
+
+  const lines = text.split("\n");
+  const html = [];
+  let i = 0;
+  let para = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    html.push(`<p>${para.map(inline).join("<br>")}</p>`);
+    para = [];
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const t = line.trim();
+
+    // blank
+    if (!t) { flushPara(); i++; continue; }
+
+    // fenced block placeholder
+    const fence = /^\u0000F(\d+)\u0000$/.exec(t);
+    if (fence) { flushPara(); html.push(fences[+fence[1]]); i++; continue; }
+
+    // heading
+    const h = /^(#{1,6})\s+(.*)$/.exec(t);
+    if (h) {
+      flushPara();
+      const lvl = h[1].length;
+      html.push(`<h${lvl}>${inline(h[2])}</h${lvl}>`);
+      i++; continue;
+    }
+
+    // horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) { flushPara(); html.push("<hr>"); i++; continue; }
+
+    // blockquote (consume consecutive > lines)
+    if (/^>\s?/.test(t)) {
+      flushPara();
+      const buf = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        buf.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      html.push(`<blockquote>${md(buf.join("\n"))}</blockquote>`);
+      continue;
+    }
+
+    // table: header row followed by a |---|---| separator
+    if (t.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+      flushPara();
+      const cells = (row) => row.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((c) => c.trim());
+      const head = cells(t);
+      i += 2;
+      const body = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        body.push(cells(lines[i]));
+        i++;
+      }
+      html.push(
+        `<div class="tbl"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${
+          body.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")
+        }</tbody></table></div>`);
+      continue;
+    }
+
+    // ordered / unordered list, one nesting level per 2+ spaces of indent
+    const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (li) {
+      flushPara();
+      const ordered = /\d/.test(li[2]);
+      const items = [];   // {depth, text}
+      let baseIndent = li[1].replace(/\t/g, "  ").length;
+      while (i < lines.length) {
+        const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+        if (!m) {
+          // a continuation line belongs to the previous item
+          if (items.length && lines[i].trim() && /^\s{2,}/.test(lines[i])) {
+            items[items.length - 1].text += " " + lines[i].trim();
+            i++;
+            continue;
+          }
+          break;
+        }
+        const indent = m[1].replace(/\t/g, "  ").length;
+        items.push({ depth: Math.max(0, Math.floor((indent - baseIndent) / 2)), text: m[3], ord: /\d/.test(m[2]) });
+        i++;
+      }
+      html.push(renderList(items, ordered, inline));
+      continue;
+    }
+
+    para.push(t);
+    i++;
+  }
+  flushPara();
+  return html.join("");
+}
+
+// Build nested <ul>/<ol> from a flat list carrying a depth per item.
+function renderList(items, ordered, inline) {
+  let out = "";
+  const stack = [];   // open tags count per depth
+  for (const it of items) {
+    const d = it.depth;
+    if (stack.length <= d) {
+      while (stack.length <= d) {
+        out += it.ord ? "<ol>" : "<ul>";
+        stack.push(it.ord ? "ol" : "ul");
+      }
+    } else {
+      while (stack.length > d + 1) {
+        const tag = stack.pop();
+        out += `</li></${tag}>`;
+      }
+      out += "</li>";
+    }
+    out += `<li>${inline(it.text)}`;
+  }
+  while (stack.length) {
+    const tag = stack.pop();
+    out += `</li></${tag}>`;
+  }
+  return out;
+}
+
+const toBottom = $("#to-bottom");
+
+const scrollDown = () => {
+  scroller.scrollTop = scroller.scrollHeight;
+  toBottom.classList.remove("show");
+};
+
+// Only offer the jump button when the user is actually away from the end, and
+// avoid yanking the view while they read older content.
+function updateToBottom() {
+  const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  toBottom.classList.toggle("show", gap > 120);
+}
+scroller.addEventListener("scroll", updateToBottom, { passive: true });
+toBottom.onclick = () => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+
+/* ------------------------------------------------------------------ model picker */
+
+function modelLabel(selector) {
+  for (const g of modelGroups) {
+    const m = g.models.find((x) => x.id === selector);
+    if (m) return { provider: g.name, model: m.label };
+  }
+  const [, tail = selector] = String(selector || "").split("/");
+  return { provider: "", model: tail };
+}
+
+function renderModelButton() {
+  const { model } = modelLabel(selectedModel);
+  // The provider is visible in the dropdown grouping; repeating it here squeezes
+  // the model name into an ellipsis for no gain.
+  $("#cur-model").textContent = model || "选择模型";
+}
+
+// Splits "[次][Kiro]claude-opus-4-6" into tags ["次","Kiro"] + "claude-opus-4-6",
+// so channels read as chips instead of noise inside the name.
+function splitTags(label) {
+  const tags = [];
+  let rest = label;
+  let m;
+  while ((m = /^\[([^\]]+)\]/.exec(rest))) {
+    tags.push(m[1]);
+    rest = rest.slice(m[0].length);
+  }
+  return { tags, name: rest };
+}
+
+function renderModelMenu() {
+  modelMenu.innerHTML = "";
+
+  const box = document.createElement("div");
+  box.className = "search";
+  box.innerHTML = `<input type="text" placeholder="搜索模型或渠道" autocomplete="off" />`;
+  modelMenu.appendChild(box);
+
+  const list = document.createElement("div");
+  list.className = "list";
+  modelMenu.appendChild(list);
+
+  const q = (menuQuery || "").trim().toLowerCase();
+  let shownTotal = 0;
+
+  for (const g of modelGroups) {
+    const matches = q
+      ? g.models.filter((m) =>
+          m.label.toLowerCase().includes(q) || g.name.toLowerCase().includes(q))
+      : g.models;
+    if (!matches.length) continue;
+
+    // Searching always expands matches; otherwise a group is open only if the
+    // user opened it before, so the list starts as a compact index of providers.
+    const collapsed = !q && !expandedGroups.has(g.id);
+
+    const head = document.createElement("div");
+    head.className = "grp" + (collapsed ? " collapsed" : "");
+    head.innerHTML = `<span class="caret2">${collapsed ? "▸" : "▾"}</span>
+      <span class="gname">${escapeHtml(g.name)}</span>
+      <span class="cnt">${q && matches.length !== g.models.length ? `${matches.length}/${g.models.length}` : g.models.length}</span>`;
+    head.onclick = (e) => {
+      e.stopPropagation();
+      if (expandedGroups.has(g.id)) expandedGroups.delete(g.id);
+      else expandedGroups.add(g.id);
+      saveExpanded();
+      renderModelMenu();
+    };
+    list.appendChild(head);
+
+    if (collapsed) continue;
+
+    // Keep same-base rows adjacent, and only draw the channel chips.
+    for (const m of matches) {
+      shownTotal++;
+      const { tags, name } = splitTags(m.label);
+      const el = document.createElement("div");
+      el.className = "opt" + (m.id === selectedModel ? " sel" : "");
+      const ctx = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : "";
+      el.innerHTML = `<span class="n">${escapeHtml(name)}</span>
+        ${tags.map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join("")}
+        <span class="ctx">${ctx}</span>
+        <span class="think" title="${escapeHtml(m.thinking.join(",") || (m.reasoning ? "reasoning" : "no thinking"))}">${m.reasoning ? "◆" : ""}</span>
+        <span class="tick">${m.id === selectedModel ? "✓" : ""}</span>`;
+      el.onclick = () => {
+        selectedModel = m.id;
+        localStorage.setItem("omp-chat-model", selectedModel);
+        renderModelButton();
+        closeModelMenu();
+        hint.textContent = `下一条消息使用 ${g.name} · ${m.label}`;
+      };
+      list.appendChild(el);
+    }
+  }
+
+  // Only a search can legitimately produce zero rows; a collapsed list still has
+  // its provider headers on screen.
+  if (q && shownTotal === 0 && !list.querySelector(".grp")) {
+    list.innerHTML = `<div class="nomatch">没有匹配「${escapeHtml(menuQuery)}」</div>`;
+  }
+
+  const input = box.querySelector("input");
+  input.value = menuQuery;
+  input.oninput = (e) => {
+    menuQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderModelMenu();
+    const next = modelMenu.querySelector(".search input");
+    next.focus();
+    next.setSelectionRange(pos, pos);
+  };
+  input.onclick = (e) => e.stopPropagation();
+}
+
+const openModelMenu = () => { renderModelMenu(); modelMenu.classList.add("open"); };
+const closeModelMenu = () => modelMenu.classList.remove("open");
+
+$("#model-btn").onclick = (e) => {
+  e.stopPropagation();
+  modelMenu.classList.contains("open") ? closeModelMenu() : openModelMenu();
+};
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#model-wrap")) closeModelMenu();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModelMenu(); });
+
+async function loadModels() {
+  try {
+    const r = await fetch("/api/models");
+    const data = await r.json();
+    if (data.error) throw new Error(data.error);
+    modelGroups = data.groups || [];
+    if (!selectedModel && data.default) {
+      selectedModel = data.default;
+      localStorage.setItem("omp-chat-model", selectedModel);
+    }
+    if (!modelGroups.some((g) => g.models.some((m) => m.id === selectedModel))) {
+      selectedModel = data.default || modelGroups[0]?.models[0]?.id || "";
+    }
+    renderModelButton();
+
+  } catch (e) {
+    $("#cur-model").textContent = "模型加载失败";
+    hint.textContent = e.message;
+  }
+}
+
+/* ------------------------------------------------------------------ settings */
+
+// Preferences live in localStorage and apply as data-attributes / CSS vars, so
+// changing them never needs a reload. Anything that affects the server (model,
+// tools) is applied on the next turn or the next new thread.
+// Sidebar width bounds are shared by the drag handle and the slider; two
+// separate ranges would silently disagree.
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 460;
+
+const DEFAULTS = {
+  theme: "dark",
+  accent: "#10a37f",
+  fontFamily: "sans",
+  fontSize: 15,
+  lineHeight: 1.65,
+  contentWidth: 1100,
+  density: "comfortable",
+  layout: "chat",
+  sidebarWidth: 260,
+  align: "center",
+  showThoughts: true,
+  showTools: true,
+  timestamps: false,
+  sendOnEnter: true,
+  soundOnDone: false,
+};
+
+const FONTS = {
+  sans: 'ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+  serif: 'Georgia, "Songti SC", "Noto Serif CJK SC", serif',
+  mono: 'ui-monospace, Menlo, Consolas, "Cascadia Code", monospace',
+  system: 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif',
+};
+
+const THEMES = [
+  { id: "dark", name: "深色", dot: "#212121" },
+  { id: "light", name: "浅色", dot: "#ffffff" },
+  { id: "auto", name: "跟随系统", dot: "linear-gradient(135deg,#212121 50%,#ffffff 50%)" },
+  { id: "midnight", name: "午夜蓝", dot: "#0f1116" },
+  { id: "sepia", name: "护眼米色", dot: "#f6efdf" },
+  { id: "contrast", name: "高对比", dot: "#000000" },
+];
+
+const ACCENTS = ["#10a37f", "#4da3ff", "#a855f7", "#f59e0b", "#ef4444", "#14b8a6", "#ec4899"];
+
+function loadSettings() {
+  const stored = readJSON(SETTINGS_KEY, {}) || {};
+  // sidebarCollapsed used to live in prefs; it is ui state now. Read the old
+  // key once so existing installs keep their choice, then never store it again.
+  const { sidebarCollapsed, ...prefs } = stored;
+  dispatch({ type: "prefs/load", prefs: { ...DEFAULTS, ...prefs } });
+  dispatch({ type: "ui/panel", panel: "sidebar", open: !(sidebarCollapsed ?? false) });
+}
+
+// Kept as a name the settings panel already calls; writes go through the Proxy.
+function saveSettings() {
+  writeJSON(SETTINGS_KEY, settings);
+}
+
+function applySettings() {
+  renderChrome(state);
+}
+
+// Short generated tone (no asset): a switch that does nothing is worse than
+// no switch. AudioContext needs a user gesture to start; sending a message is
+// one, so by the time a reply finishes the context is already unlocked.
+let audioCtx = null;
+function chime() {
+  if (!settings.soundOnDone) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const now = audioCtx.currentTime;
+    for (const [i, freq] of [660, 880].entries()) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const t0 = now + i * 0.11;
+      gain.gain.setValueAtTime(0, t0);
+      gain.gain.linearRampToValueAtTime(0.06, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.2);
+    }
+  } catch {}
+}
+
+/* Preferences have exactly one owner: state.prefs. `settings` is a live view of
+   it so the settings panel's many reads keep working, and every write goes
+   through setSetting -> dispatch -> renderChrome. The old special case for
+   sidebarCollapsed is gone: panels.sidebar now lives in ui state, where the
+   value already means "is the sidebar open" instead of "is it collapsed". */
+function setSetting(key, value) {
+  if (key === "sidebarCollapsed") {
+    dispatch({ type: "ui/panel", panel: "sidebar", open: !value });
+  } else {
+    dispatch({ type: "prefs/set", key, value });
+  }
+  writeJSON(SETTINGS_KEY, settings);
+  renderSettingsIfOpen();
+}
+
+// `settings` is a Proxy over state.prefs plus the sidebar flag, so a read always
+// reflects the kernel and nothing can drift.
+const settings = new Proxy({}, {
+  get: (_, key) => (key === "sidebarCollapsed" ? !state.ui.panels.sidebar : state.prefs[key]),
+  set: (_, key, value) => { setSetting(key, value); return true; },
+  has: (_, key) => key === "sidebarCollapsed" || key in state.prefs,
+  ownKeys: () => Object.keys(state.prefs),
+  getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+});
+
+function row(label, control, hint3) {
+  const el = document.createElement("div");
+  el.className = "set-row";
+  const l = document.createElement("label");
+  l.textContent = label;
+  if (hint3) {
+    const h = document.createElement("span");
+    h.className = "hint3";
+    h.textContent = hint3;
+    l.appendChild(h);
+  }
+  el.appendChild(l);
+  el.appendChild(control);
+  return el;
+}
+
+function selectControl(options, value, onChange) {
+  const sel = document.createElement("select");
+  for (const [v, text] of options) {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = text;
+    if (v === String(value)) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.onchange = () => onChange(sel.value);
+  return sel;
+}
+
+function switchControl(value, onChange) {
+  const b = document.createElement("button");
+  b.className = "switch";
+  b.setAttribute("aria-checked", String(!!value));
+  b.onclick = () => {
+    const next = b.getAttribute("aria-checked") !== "true";
+    b.setAttribute("aria-checked", String(next));
+    onChange(next);
+  };
+  return b;
+}
+
+function rangeControl(min, max, step, value, fmt, onChange, onLive) {
+  const wrap = document.createElement("div");
+  wrap.style.display = "flex";
+  wrap.style.alignItems = "center";
+  wrap.style.gap = "8px";
+  const r = document.createElement("input");
+  r.type = "range"; r.min = min; r.max = max; r.step = step; r.value = value;
+  const out = document.createElement("span");
+  out.style.fontSize = "11.5px";
+  out.style.color = "var(--muted)";
+  out.style.minWidth = "34px";
+  out.textContent = fmt(value);
+  r.oninput = () => {
+    out.textContent = fmt(r.value);
+    // Live preview (CSS var) for controls that support it, then commit.
+    if (onLive) onLive(Number(r.value)); else onChange(Number(r.value));
+  };
+  wrap.appendChild(r); wrap.appendChild(out);
+  return wrap;
+}
+
+function renderSettings() {
+  const body = $("#settings-body");
+  body.innerHTML = "";
+
+  const gAppearance = document.createElement("div");
+  gAppearance.className = "set-group";
+  gAppearance.innerHTML = "<h3>外观</h3>";
+
+  const cards = document.createElement("div");
+  cards.className = "theme-cards";
+  for (const t of THEMES) {
+    const c = document.createElement("button");
+    c.className = "tcard";
+    c.setAttribute("aria-checked", String(settings.theme === t.id));
+    c.innerHTML = `<span class="dot2" style="background:${t.dot}"></span><span>${t.name}</span>`;
+    c.onclick = () => { setSetting("theme", t.id); renderSettings(); };
+    cards.appendChild(c);
+  }
+  gAppearance.appendChild(cards);
+
+  const swWrap = document.createElement("div");
+  swWrap.style.display = "flex";
+  swWrap.style.alignItems = "center";
+  swWrap.style.gap = "10px";
+  swWrap.style.padding = "12px 0 4px";
+  const swLabel = document.createElement("span");
+  swLabel.textContent = "强调色";
+  swLabel.style.fontSize = "13.5px";
+  swLabel.style.flex = "1 1 auto";
+  swWrap.appendChild(swLabel);
+  const sw = document.createElement("div");
+  sw.className = "swatches";
+  for (const c of ACCENTS) {
+    const b = document.createElement("button");
+    b.className = "swatch";
+    b.setAttribute("aria-checked", String(settings.accent === c));
+    b.innerHTML = `<span style="background:${c}"></span>`;
+    b.onclick = () => { setSetting("accent", c); renderSettings(); };
+    sw.appendChild(b);
+  }
+  swWrap.appendChild(sw);
+  gAppearance.appendChild(swWrap);
+
+  gAppearance.appendChild(row("字体", selectControl(
+    [["sans", "无衬线"], ["serif", "衬线"], ["mono", "等宽"], ["system", "系统默认"]],
+    settings.fontFamily, (v) => setSetting("fontFamily", v))));
+
+  gAppearance.appendChild(row("字号", rangeControl(
+    12, 20, 1, settings.fontSize, (v) => v + "px", (v) => setSetting("fontSize", v))));
+
+  gAppearance.appendChild(row("行高", rangeControl(
+    1.3, 2.1, 0.05, settings.lineHeight, (v) => Number(v).toFixed(2), (v) => setSetting("lineHeight", v))));
+
+  // The conversation and the composer share this one column width, so a single
+  // slider keeps them aligned at any setting.
+  gAppearance.appendChild(row("内容宽度", rangeControl(
+    640, 1400, 20, settings.contentWidth, (v) => v + "px",
+    (v) => setSetting("contentWidth", v))));
+
+  body.appendChild(gAppearance);
+
+  const gLayout = document.createElement("div");
+  gLayout.className = "set-group";
+  gLayout.innerHTML = "<h3>页面布局</h3>";
+  gLayout.appendChild(row("布局", selectControl(
+    [["chat", "侧栏＋对话（默认）"], ["bubble", "气泡对话"], ["document", "文档（无侧栏标记）"]],
+    settings.layout, (v) => setSetting("layout", v))));
+  gLayout.appendChild(row("侧栏宽度", rangeControl(
+    SIDEBAR_MIN, SIDEBAR_MAX, 10, settings.sidebarWidth, (v) => v + "px",
+    (v) => setSetting("sidebarWidth", v),
+    (v) => document.documentElement.style.setProperty("--sidew", v + "px"))));
+  gLayout.appendChild(row("对话区对齐", selectControl(
+    [["left", "靠左"], ["center", "居中"], ["right", "靠右"]],
+    settings.align, (v) => setSetting("align", v))));
+  gLayout.appendChild(row("消息密度", selectControl(
+    [["compact", "紧凑"], ["comfortable", "宽松"], ["loose", "很宽"]],
+    settings.density, (v) => setSetting("density", v))));
+  body.appendChild(gLayout);
+
+  const gChat = document.createElement("div");
+  gChat.className = "set-group";
+  gChat.innerHTML = "<h3>对话</h3>";
+  gChat.appendChild(row("显示思考过程", switchControl(settings.showThoughts, (v) => setSetting("showThoughts", v))));
+  gChat.appendChild(row("显示工具调用", switchControl(settings.showTools, (v) => setSetting("showTools", v))));
+  gChat.appendChild(row("显示时间戳", switchControl(settings.timestamps, (v) => setSetting("timestamps", v))));
+  gChat.appendChild(row("Enter 发送", switchControl(settings.sendOnEnter, (v) => setSetting("sendOnEnter", v)), "关闭后 Enter 换行，Ctrl+Enter 发送"));
+  gChat.appendChild(row("完成时提示音", switchControl(settings.soundOnDone, (v) => setSetting("soundOnDone", v))));
+  body.appendChild(gChat);
+
+  const gSide = document.createElement("div");
+  gSide.className = "set-group";
+  gSide.innerHTML = "<h3>侧栏</h3>";
+  gSide.appendChild(row("默认收起", switchControl(settings.sidebarCollapsed, (v) => setSetting("sidebarCollapsed", v))));
+  body.appendChild(gSide);
+
+  const gMeta = document.createElement("div");
+  gMeta.className = "set-group";
+  gMeta.innerHTML = "<h3>关于</h3>";
+  const info = document.createElement("div");
+  info.style.cssText = "font-size:12.5px;color:var(--muted);line-height:1.7";
+  info.innerHTML = [
+    `工作区：<code>${escapeHtml(activeWorkspace || "—")}</code>`,
+    `模型：<code>${escapeHtml(currentModelLabel() || "—")}</code>`,
+    `工具：<code>${escapeHtml(workspaces.readOnly ? "无（纯对话）" : "read / grep / glob / web_search")}</code>`,
+    "偏好设置只存在本机浏览器。",
+  ].join("<br>");
+  gMeta.appendChild(info);
+  body.appendChild(gMeta);
+}
+
+function currentModelLabel() {
+  return $("#cur-model")?.textContent || "";
+}
+
+function openSettings() {
+  renderSettings();
+  $("#settings").classList.add("open");
+  $("#settings").setAttribute("aria-hidden", "false");
+  $("#settings-scrim").classList.add("open");
+}
+
+function closeSettings() {
+  $("#settings").classList.remove("open");
+  $("#settings").setAttribute("aria-hidden", "true");
+  $("#settings-scrim").classList.remove("open");
+}
+
+$("#settings-btn").onclick = openSettings;
+$("#settings-close").onclick = closeSettings;
+$("#settings-scrim").onclick = closeSettings;
+$("#settings-reset").onclick = () => {
+  // `settings` is a const Proxy over state.prefs, so resetting goes through the
+  // reducer like every other write. Sidebar visibility is ui state, not a pref.
+  dispatch({ type: "prefs/load", prefs: { ...DEFAULTS } });
+  setSidebar(!isMobile());
+  writeJSON(SETTINGS_KEY, settings);
+  renderSettings();
+  $("#settings-note").textContent = "已恢复默认";
+};
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#settings").classList.contains("open")) closeSettings();
+});
+
+/* --------------------------------------------------------------- sidebar drag */
+
+// Pointer Events cover mouse, pen and touch in one path. The width is clamped on
+// every move so the sidebar can never eat the message column, and the committed
+// value goes through setSetting so the slider in settings stays in sync.
+/* One pointer-drag primitive for every resizable edge. Each caller says how a
+   pointer delta becomes a width (some edges move the width twice as fast) and
+   what to persist when the gesture ends; everything else is identical, and the
+   `dragging`/`resizing` classes plus pointer capture live here so no caller can
+   forget them. */
+function dragEdge(handle, { axis = 1, min, max, read, preview, commit, disabled }) {
+  if (!handle) return;
+  let startX = 0, startW = 0, dragging = false;
+  const clamp = (w) => Math.max(min, Math.min(max, Math.round(w)));
+  const widthAt = (e) => clamp(startW + (e.clientX - startX) * axis);
+
+  handle.addEventListener("pointerdown", (e) => {
+    if (disabled?.()) return;
+    e.preventDefault();
+    dragging = true;
+    startX = e.clientX;
+    startW = read();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+
+  handle.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    // Preview goes to the CSS variable only: persisting on every move would
+    // touch localStorage dozens of times per second.
+    preview(widthAt(e));
+  });
+
+  const finish = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+    try { handle.releasePointerCapture(e.pointerId); } catch {}
+    commit(widthAt(e));
+  };
+
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+  // Double-click restores the default — the usual escape hatch after a drag
+  // lands somewhere awkward.
+  handle.addEventListener("dblclick", () => commit(null));
+}
+
+dragEdge($("#side-resize"), {
+  min: SIDEBAR_MIN, max: SIDEBAR_MAX,
+  read: () => settings.sidebarWidth || DEFAULTS.sidebarWidth,
+  preview: (w) => document.documentElement.style.setProperty("--sidew", w + "px"),
+  commit: (w) => {
+    setSetting("sidebarWidth", w ?? DEFAULTS.sidebarWidth);
+    renderSettingsIfOpen();
+  },
+  disabled: () => document.body.classList.contains("collapsed"),
+});
+
+// Drag the conversation column by its right edge. The column is centred, so a
+// horizontal drag changes its width by twice the pointer delta.
+dragEdge($("#col-resize"), {
+  // The column is centred, so the width changes by twice the pointer delta.
+  axis: 2, min: 640, max: 1400,
+  read: () => settings.contentWidth || DEFAULTS.contentWidth,
+  preview: (w) => document.documentElement.style.setProperty("--colw", w + "px"),
+  commit: (w) => {
+    setSetting("contentWidth", w ?? DEFAULTS.contentWidth);
+    renderSettingsIfOpen();
+  },
+});
+
+// Only repaint the open panel, so a drag does not rebuild it when it is closed.
+function renderSettingsIfOpen() {
+  if ($("#settings").classList.contains("open")) renderSettings();
+}
+
+/* ------------------------------------------------------------------ workspace */
+
+async function loadWorkspaces() {
+  const r = await fetch("/api/workspaces").catch(() => null);
+  if (!r || !r.ok) { $("#ws-name").textContent = "不可用"; return; }
+  workspaces = await r.json();
+  activeWorkspace = workspaces.current;
+  renderWorkspaceButton();
+}
+
+function renderWorkspaceButton() {
+  const p = activeWorkspace || workspaces.current || "";
+  $("#ws-name").textContent = p ? p.split("/").filter(Boolean).pop() : "—";
+  $("#ws-btn").title = p;
+}
+
+function renderWorkspaceMenu() {
+  const menu = $("#ws-menu");
+  menu.innerHTML = "";
+
+  const hint = document.createElement("div");
+  hint.className = "hint2";
+  hint.textContent = workspaces.readOnly
+    ? "纯对话模式：模型不能读文件"
+    : "模型只能读这个目录（read / grep / glob），不能写、不能执行命令";
+  menu.appendChild(hint);
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.placeholder = "输入绝对路径，回车切换";
+  input.value = activeWorkspace;
+  input.onclick = (e) => e.stopPropagation();
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const v = input.value.trim();
+      if (v) applyWorkspace(v);
+    }
+  };
+  menu.appendChild(input);
+
+  for (const w of workspaces.workspaces || []) {
+    const el = document.createElement("div");
+    el.className = "ws" + (w === activeWorkspace ? " sel" : "");
+    el.innerHTML = `<span class="p">${escapeHtml(w)}</span>${w === activeWorkspace ? '<span class="tick">✓</span>' : ""}`;
+    el.onclick = () => applyWorkspace(w);
+    menu.appendChild(el);
+  }
+}
+
+// Each thread owns its workspace: the ACP session is created with that cwd, so
+// switching means starting a new thread rather than silently re-rooting one
+// that already has a live session.
+async function applyWorkspace(path) {
+  $("#ws-menu").classList.remove("open");
+  activeWorkspace = path;
+  renderWorkspaceButton();
+  if (inflight) { hint.textContent = "先等这一轮结束再切换工作区"; return; }
+  await newThread(path);
+  hint.textContent = `新对话已切换到 ${path}`;
+}
+
+$("#ws-btn").onclick = (e) => {
+  e.stopPropagation();
+  const menu = $("#ws-menu");
+  if (menu.classList.contains("open")) { menu.classList.remove("open"); return; }
+  renderWorkspaceMenu();
+  menu.classList.add("open");
+};
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#ws-btn") && !e.target.closest("#ws-menu")) {
+    $("#ws-menu").classList.remove("open");
+  }
+});
+
+/* ------------------------------------------------------------------ sidebar */
+
+function startRename(el, t) {
+  const span = el.querySelector(".t");
+  const old = t.title;
+  const inp = document.createElement("input");
+  inp.className = "rename";
+  inp.value = old;
+  span.replaceWith(inp);
+  inp.focus();
+  inp.select();
+
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const next = inp.value.trim();
+    if (commit && next && next !== old) {
+      await fetch(`/api/threads/${t.id}`, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: next }),
+      }).catch(() => {});
+      t.title = next;
+      if (t.id === currentId()) document.title = next;
+    }
+    renderAll();
+  };
+  inp.onblur = () => finish(true);
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); finish(true); }
+    if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  };
+}
+
+// A thread created but never used just clutters the sidebar; drop it when the
+// user starts another new chat.
+async function discardIfEmpty(id) {
+  if (!id) return;
+  const local = state.entities.threads.get(id);
+  if (!local || local.messageCount > 0) return;
+  const r = await fetch(`/api/threads/${id}`).catch(() => null);
+  if (!r || !r.ok) return;
+  const t = await r.json().catch(() => null);
+  if (t && (t.messages || []).length === 0) {
+    await fetch(`/api/threads/${id}`, { method: "DELETE" }).catch(() => {});
+    dispatch({ type: "thread/remove", id });
+  }
+}
+
+async function deleteThread(t) {
+  await fetch(`/api/threads/${t.id}`, { method: "DELETE" }).catch(() => {});
+  dispatch({ type: "thread/remove", id: t.id });
+  view.innerHTML = "";
+  showEmpty();
+}
+
+function showEmpty() {
+  if ($(".empty")) return;
+  const e = document.createElement("div");
+  e.className = "empty";
+  // ChatGPT's empty state is a single quiet line above the composer with no
+  // chrome around it, so the input stays the only thing asking to be used.
+  e.innerHTML = `<h1>有什么可以帮你？</h1>
+    <div class="chips">
+      <button data-p="帮我把这个想法理清楚，然后指出最大的漏洞：">梳理想法</button>
+      <button data-p="我们来回讨论，你先问我三个关键问题：">被追问</button>
+      <button data-p="给出三个完全不同的方案，并说明各自的代价：">列方案</button>
+    </div>`;
+  e.addEventListener("click", (ev) => {
+    const p = ev.target.closest("button")?.dataset.p;
+    if (p) { input.value = p; autoresize(); input.focus(); }
+  });
+  view.appendChild(e);
+}
+
+const clearEmpty = () => $(".empty")?.remove();
+
+/* ------------------------------------------------------------------ messages */
+
+function addMsg(role, text = "") {
+  clearEmpty();
+  const el = document.createElement("div");
+  el.className = `msg ${role}`;
+  // The bubble only wraps the text. Actions sit beside it in the column, the
+  // way ChatGPT renders them, so they never inflate the bubble's surface.
+  el.innerHTML = `<div class="body">
+      <span class="ts">${new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"})}</span>
+      <div class="text"></div>
+      <div class="edit-box">
+        <textarea></textarea>
+        <div class="row">
+          <button class="primary" data-act="save">保存并重发</button>
+          <button data-act="cancel">取消</button>
+        </div>
+      </div>
+    </div>
+    <div class="acts"></div>`;
+  const textEl = el.querySelector(".text");
+  if (role === "user") textEl.innerHTML = `<p>${escapeHtml(text).replace(/\n/g, "<br>")}</p>`;
+  view.appendChild(el);
+  scrollDown();
+  return { el, body: el.querySelector(".body"), textEl };
+}
+
+// Copy + regenerate buttons, added once a message is complete.
+function addMsgActions(bodyEl, { role, text }) {
+  // The rail is a sibling of .body inside .msg, so resolve it from the row.
+  const row = bodyEl.closest(".msg") || bodyEl;
+  const acts = row.querySelector(".acts");
+  if (!acts) return;
+  acts.innerHTML = "";
+
+  const ICON = {
+    copy: '<path d="M9 9h10v10H9z"/><path d="M5 15V5h10"/>',
+    check: '<path d="M4 12l5 5L20 6"/>',
+    edit: '<path d="M4 20h4l10-10-4-4L4 16v4z"/><path d="M14 6l4 4"/>',
+    regen: '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  };
+  const iconBtn = (name, title, onClick) => {
+    const b = document.createElement("button");
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.innerHTML = `<svg viewBox="0 0 24 24">${ICON[name]}</svg>`;
+    b.onclick = onClick;
+    return b;
+  };
+
+  const copy = iconBtn("copy", "复制", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      copy.innerHTML = `<svg viewBox="0 0 24 24">${ICON.check}</svg>`;
+      setTimeout(() => { copy.innerHTML = `<svg viewBox="0 0 24 24">${ICON.copy}</svg>`; }, 1400);
+    } catch {
+      copy.title = "复制失败";
+    }
+  });
+  acts.appendChild(copy);
+
+  if (role === "user") {
+    acts.appendChild(iconBtn("edit", "编辑", () => startEdit(bodyEl, text)));
+  } else if (role === "assistant") {
+    acts.appendChild(iconBtn("regen", "重新生成", () => regenerate(bodyEl)));
+  }
+}
+
+function startEdit(bodyEl, original) {
+  const msg = bodyEl.closest(".msg");
+  const ta = bodyEl.querySelector(".edit-box textarea");
+  msg.classList.add("editing");
+  ta.value = original;
+  ta.focus();
+  ta.style.height = "auto";
+  ta.style.height = ta.scrollHeight + "px";
+
+  const box = bodyEl.querySelector(".edit-box");
+  const done = (save) => {
+    msg.classList.remove("editing");
+    box.onclick = null;
+    if (save) {
+      const next = ta.value.trim();
+      if (next && next !== original) {
+        // Rewriting history mid-thread would desync the ACP session, so a
+        // branch instead continues in a fresh thread seeded with the new text.
+        branchFrom(original, next);
+      }
+    }
+  };
+  box.onclick = (e) => {
+    const act = e.target.closest("button")?.dataset.act;
+    if (act === "save") done(true);
+    if (act === "cancel") done(false);
+  };
+  ta.onkeydown = (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); done(true); }
+    if (e.key === "Escape") done(false);
+  };
+}
+
+// Editing a sent message branches the conversation: we ask the server for a
+// real fork of the ACP session (so the model keeps its context), keeping only
+// the messages before the edited one, then send the new text there. The
+// original thread is left untouched.
+async function branchFrom(originalUserText, newText) {
+  const all = [...view.querySelectorAll(".msg")];
+  const cut = all.findIndex((m) =>
+    m.classList.contains("user") && m.textContent.includes(originalUserText.slice(0, 20)));
+  if (cut < 0) return;
+
+  // Number of stored messages to keep = every message rendered before the cut.
+  const keep = cut;
+
+  const r = await fetch("/api/fork", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ threadId: currentId(), upto: keep }),
+  }).catch(() => null);
+  if (!r || !r.ok) { hint.textContent = "分叉失败"; return; }
+  const t = await r.json();
+
+  prependThread({ id: t.id, title: t.title, updatedAt: t.updatedAt, cwd: t.cwd, messageCount: (t.messages || []).length, forkOf: t.forkOf || null });
+  await openThread(t.id);
+  hint.textContent = "已从这处分叉（原对话保持不变）";
+  input.value = newText;
+  autoresize();
+  await send();
+}
+
+// Fork the whole current conversation without editing anything.
+async function forkCurrent() {
+  if (inflight) { hint.textContent = "先等这一轮结束"; return; }
+  if (!currentId()) return;
+  const r = await fetch("/api/fork", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ threadId: currentId() }),
+  }).catch(() => null);
+  if (!r || !r.ok) { hint.textContent = "分叉失败"; return; }
+  const t = await r.json();
+  prependThread({ id: t.id, title: t.title, updatedAt: t.updatedAt, cwd: t.cwd, messageCount: (t.messages || []).length, forkOf: t.forkOf || null });
+  await openThread(t.id);
+  hint.textContent = "已分叉出新对话";
+}
+
+async function regenerate(bodyEl) {
+  if (inflight) return;
+  // Drop this answer and everything after it, then re-ask.
+  const msg = bodyEl.closest(".msg");
+  let node = msg;
+  while (node) {
+    const next = node.nextElementSibling;
+    node.remove();
+    node = next;
+  }
+  const lastUser = [...view.querySelectorAll(".msg.user")].pop();
+  if (!lastUser) { showEmpty(); return; }
+  input.value = lastUser.querySelector(".text").textContent;
+  await send({ skipAppendUser: true });
+}
+
+/* ------------------------------------------------------------------ threads */
+
+async function refreshThreads() {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await fetch("/api/threads").catch(() => null);
+    if (r && r.ok) {
+      const data = await r.json();
+      const pinned = new Set(readJSON(PINNED_KEY, []));
+      const list = (data.threads || []).map((t) => ({ ...t, pinned: pinned.has(t.id) }));
+      dispatch({ type: "threads/load", threads: list });
+      return;
+    }
+    await new Promise((res) => setTimeout(res, 250 * (attempt + 1)));
+  }
+  hint.textContent = "会话列表加载失败，请刷新";
+}
+
+// A forked or freshly created thread goes to the top of the list; route it
+// through the kernel so ordering and selection stay in one place.
+function prependThread(thread) {
+  dispatch({ type: "threads/load", threads: [thread, ...state.entities.threads.values()] });
+}
+
+async function openThread(id, { reload = true } = {}) {
+  dispatch({ type: "thread/open", id });
+  if (isMobile()) setSidebar(false);
+  if (!reload) return;
+
+  const r = await fetch(`/api/threads/${id}`).catch(() => null);
+  if (!r || !r.ok) { hint.textContent = "对话加载失败"; return; }
+  const t = await r.json();
+
+  activeWorkspace = t.cwd || activeWorkspace;
+  renderWorkspaceButton();
+  view.innerHTML = "";
+  document.title = t.title || "chat";
+  if (!t.messages || t.messages.length === 0) { showEmpty(); return; }
+
+  let lastUser = "";
+  for (const m of t.messages) {
+    if (m.role === "user") {
+      lastUser = m.text;
+      const added = addMsg("user", m.text);
+      addMsgActions(added.body, { role: "user", text: m.text });
+    } else {
+      const added = addMsg("assistant");
+      added.textEl.innerHTML = md(m.text);
+      addMsgActions(added.body, { role: "assistant", text: m.text });
+    }
+  }
+  lastUserText = lastUser;
+  scrollDown();
+}
+
+async function newThread(workspace) {
+  await discardIfEmpty(currentId());
+  const body = workspace ? JSON.stringify({ workspace }) : "{}";
+  const r = await fetch("/api/threads", {
+    method: "POST", headers: { "content-type": "application/json" }, body,
+  }).catch(() => null);
+  if (!r || !r.ok) {
+    const err = r ? (await r.json().catch(() => ({}))).error : null;
+    hint.textContent = err || "新建对话失败";
+    return null;
+  }
+  const t = await r.json();
+  activeWorkspace = t.cwd || activeWorkspace;
+  renderWorkspaceButton();
+  prependThread({ id: t.id, title: t.title, updatedAt: t.updatedAt, messageCount: 0, forkOf: null });
+  dispatch({ type: "thread/open", id: t.id });
+  view.innerHTML = "";
+  document.title = "chat";
+  showEmpty();
+  if (isMobile()) setSidebar(false);
+  input.focus();
+  return t;
+}
+
+/* ------------------------------------------------------------------ sidebar toggle */
+
+function setSidebar(open) {
+  dispatch({ type: "ui/panel", panel: "sidebar", open });
+  $("#backdrop").classList.toggle("show", open && isMobile());
+  writeJSON(SETTINGS_KEY, settings);
+}
+
+$("#collapse").onclick = () => setSidebar(false);
+$("#side-open").onclick = () => setSidebar(true);
+$("#backdrop").onclick = () => setSidebar(false);
+$("#newchat").onclick = () => newThread();
+$("#search").addEventListener("input", (e) => dispatch({ type: "ui/filter", value: e.target.value }));
+
+/* ------------------------------------------------------------------ send */
+
+function autoresize() {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 200) + "px";
+}
+
+function setBusy(busy) {
+  inflight = busy;
+  sendBtn.classList.toggle("stop", busy);
+  sendBtn.title = busy ? "停止" : "发送";
+}
+
+function stop() {
+  if (!inflight || stopRequested) return;
+  stopRequested = true;
+  hint.textContent = "正在停止…";
+  fetch("/api/cancel", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ threadId: currentId() }),
+  }).catch(() => {});
+}
+
+const SLASH = {
+  "/fork": { run: () => forkCurrent(), hint: "分叉当前对话" },
+  "/new": { run: () => newThread(), hint: "新对话" },
+};
+
+async function runSlash(raw) {
+  const [cmd] = raw.trim().split(/\s+/);
+  const entry = SLASH[cmd.toLowerCase()];
+  if (!entry) { hint.textContent = `未知命令 ${cmd}，可用：${Object.keys(SLASH).join(" ")}`; return true; }
+  input.value = "";
+  autoresize();
+  await entry.run();
+  return true;
+}
+
+async function send({ skipAppendUser = false } = {}) {
+  const text = input.value.trim();
+  if (!text || inflight) return;
+  if (text.startsWith("/") && Object.keys(SLASH).some((k) => text.toLowerCase() === k || text.toLowerCase().startsWith(k + " "))) {
+    await runSlash(text);
+    return;
+  }
+  if (!currentId()) { const t = await newThread(); if (!t) return; }
+
+  const threadId = currentId();
+  input.value = "";
+  autoresize();
+
+  if (!skipAppendUser) {
+    const added = addMsg("user", text);
+    addMsgActions(added.body, { role: "user", text });
+  }
+
+  const { body, textEl } = addMsg("assistant");
+  textEl.classList.add("typing");
+
+  let acc = "";
+  let thoughtEl = null;
+  let thoughtAcc = "";
+  const tools = new Map();
+  stopRequested = false;
+  setBusy(true);
+  hint.textContent = "";
+  sendBtn.onclick = () => (inflight ? stop() : send());
+
+
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      // The open note travels with the request so the server can point the model
+      // at it; only the path goes over the wire, never the note body.
+      body: JSON.stringify({
+        threadId, message: text, model: selectedModel,
+        notePath: currentNotePath || null,
+      }),
+    });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const raw = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const evLine = raw.split("\n").find((l) => l.startsWith("event: "));
+        const dataLine = raw.split("\n").find((l) => l.startsWith("data: "));
+        if (!evLine || !dataLine) continue;
+        handle(evLine.slice(7), JSON.parse(dataLine.slice(6)));
+      }
+    }
+  } catch (e) {
+    textEl.innerHTML += `<p style="color:var(--err)">错误：${escapeHtml(e.message)}</p>`;
+  } finally {
+    textEl.classList.remove("typing");
+    if (!acc) {
+      textEl.innerHTML = `<p style="color:var(--muted)">${stopRequested ? "已停止" : "（无回复）"}</p>`;
+    } else {
+      addMsgActions(body, { role: "assistant", text: acc });
+    }
+    setBusy(false);
+    sendBtn.onclick = () => (inflight ? stop() : send());
+
+    scrollDown();
+    refreshThreads();
+  }
+
+  function handle(ev, data) {
+    if (ev === "delta") {
+      acc += data.text;
+      textEl.innerHTML = md(acc);
+      // Follow the stream only if the reader has not scrolled away.
+      const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      if (gap < 160) scrollDown(); else updateToBottom();
+    } else if (ev === "thought") {
+      thoughtAcc += data.text;
+      if (!thoughtEl) {
+        thoughtEl = document.createElement("details");
+        thoughtEl.className = "thought";
+        thoughtEl.innerHTML = `<summary>思考过程</summary><div class="inner"></div>`;
+        body.insertBefore(thoughtEl, textEl);
+      }
+      thoughtEl.querySelector(".inner").textContent = thoughtAcc;
+    } else if (ev === "tool_call") {
+      const existing = tools.get(data.id);
+      if (existing) {
+        existing.dataset.status = data.status || "";
+        existing.querySelector(".state").textContent = data.status || "";
+        return;
+      }
+      const box = document.createElement("div");
+      box.className = "tool";
+      box.dataset.status = data.status || "pending";
+      box.innerHTML = `<div class="head"><span class="dot"></span>
+        <span class="name">${escapeHtml(data.title || data.kind || "tool")}</span>
+        <span class="state">${escapeHtml(data.status || "")}</span></div><pre hidden></pre>`;
+      box.querySelector(".head").onclick = () => {
+        const pre = box.querySelector("pre");
+        pre.hidden = !pre.hidden;
+      };
+      body.insertBefore(box, textEl);
+      tools.set(data.id, box);
+    } else if (ev === "tool_update") {
+      const box = tools.get(data.id);
+      if (!box) return;
+      box.dataset.status = data.status || "";
+      box.querySelector(".state").textContent = data.status || "";
+      if (data.content) {
+        const pre = box.querySelector("pre");
+        pre.textContent = data.content;
+        if (data.status === "completed") pre.hidden = false;
+      }
+    } else if (ev === "usage") {
+      const pct = data.size ? Math.round((data.used / data.size) * 100) : 0;
+      hint.textContent = `上下文 ${pct}% · ${(data.used / 1000).toFixed(1)}k / ${(data.size / 1000).toFixed(0)}k`;
+    } else if (ev === "error") {
+      textEl.innerHTML += `<p style="color:var(--err)">⚠ ${escapeHtml(data.message)}</p>`;
+    } else if (ev === "done") {
+      const u = data.usage;
+      if (u) hint.textContent = `输入 ${u.inputTokens} · 输出 ${u.outputTokens} tokens`;
+      if (data.title) document.title = data.title;
+      chime();
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ wiring */
+
+input.addEventListener("input", () => {
+  autoresize();
+  const v = input.value;
+  if (v.startsWith("/") && !v.includes(" ")) {
+    const matches = Object.keys(SLASH).filter((k) => k.startsWith(v.toLowerCase()));
+    hint.textContent = matches.length
+      ? matches.map((k) => `${k} — ${SLASH[k].hint}`).join("   ·   ")
+      : `可用命令：${Object.keys(SLASH).join(" ")}`;
+  }
+});
+input.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  // Enter-to-send is the default; users who type long prompts can switch it so
+  // Enter inserts a newline and Ctrl/Cmd+Enter sends instead.
+  const enterSends = settings.sendOnEnter !== false;
+  const go = enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey);
+  if (!go) return;
+  e.preventDefault();
+  if (!inflight) send();
+});
+sendBtn.onclick = () => (inflight ? stop() : send());
+
+
+
+/* ────────────────────────────────────────────────────────────── notes ──
+   Notes are now split across three planes: kernel.js owns state and the
+   reducer, view.js projects it to DOM, io.js does the talking. This block is
+   the harness that wires them — and nothing else. */
+
+let state = initialState();
+let noteMtime = 0; // optimistic-lock token for the open note; not business state
+let saveTimer = null;
+const NOTE_DEFAULT_W = 420;
+
+function dispatch(action) {
+  const before = state;
+  state = reduce(state, action);
+  if (state === before) return null;
+  renderAll();
+  return state;
+}
+
+/* Projection runs top-down from one state object; no renderer reads another's
+   output. */
+function renderAll() {
+  renderChrome(state);
+  renderThreads(state, threadHandlers);
+  renderNotebooks(state, noteTreeHandlers);
+  renderNoteHead(state);
+  renderSources(state, { onDelete: removeSource });
+  applyThemeVars(state.prefs);
+}
+
+// Theme variables are still driven by the settings panel; keep them in sync with
+// state instead of letting the two drift.
+function applyThemeVars(p) {
+  const body = document.body;
+  if (p.fontFamily) body.style.setProperty("--font", FONTS[p.fontFamily] || FONTS.sans);
+  if (p.fontSize) body.style.setProperty("--fs", p.fontSize + "px");
+  if (p.lineHeight) body.style.setProperty("--lh", String(p.lineHeight));
+}
+
+const threadHandlers = {
+  onOpen: (id) => openThread(id),
+  onPin: async (id) => {
+    dispatch({ type: "thread/pin", id });
+    await persistPinned();
+  },
+  onRename: (el, t) => startRename(el, t),
+  onDelete: (t) => deleteThread(t),
+};
+
+const noteTreeHandlers = {
+  onOpenNote: (id) => openNote(id),
+  onToggle: (id) => dispatch({ type: "notebook/collapse", id }),
+};
+
+/* ── notes: intent → action → effect ─────────────────────────────── */
+
+async function loadNotebooks() {
+  const r = await api.notebooks();
+  if (!r.ok) {
+    $("#nb-list").innerHTML = `<div class="np-empty">${escapeHtml(r.error)}</div>`;
+    return;
+  }
+  dispatch({ type: "notebooks/load", notebooks: r.data.notebooks || [] });
+}
+
+async function newNotebook() {
+  const name = prompt("笔记本名称", "新笔记本");
+  if (name === null) return;
+  const nb = await api.createNotebook(name.trim() || "新笔记本");
+  if (!nb.ok) return;
+  await loadNotebooks();
+  const title = prompt("第一条笔记的标题", "未命名笔记");
+  if (title === null) return;
+  const note = await api.createNote(nb.data.id, title.trim() || "未命名笔记");
+  if (!note.ok) return;
+  await loadNotebooks();
+  openNote(note.data.id);
+}
+
+async function openNote(noteId) {
+  await flushPendingSave();
+  const note = state.entities.notes.get(noteId);
+  if (!note) return;
+  const r = await api.readNote(note.nbId, noteId);
+  if (!r.ok) {
+    $("#ed-state").textContent = r.error;
+    return;
+  }
+  noteMtime = r.data.mtime;
+  currentNotePath = r.data.path || null;
+  $("#ed-input").value = r.data.content || "";
+  dispatch({ type: "note/open", id: noteId });
+  dispatch({ type: "note/title", id: noteId, title: r.data.title || note.title });
+  updateCount();
+  const src = await api.listSources(note.nbId, noteId);
+  if (src.ok) dispatch({ type: "sources/load", byNote: { [noteId]: src.data.sources || [] } });
+  $("#ed-state").textContent = "";
+}
+
+async function closeNote() {
+  await flushPendingSave();
+  dispatch({ type: "note/close" });
+}
+
+// Which note is open drives the chat context. Kept out of the kernel because it
+// is a server-side fact (the absolute path), not something the UI can derive.
+let currentNotePath = null;
+
+function updateCount() {
+  const n = $("#ed-input").value.replace(/\s/g, "").length;
+  $("#ed-count").textContent = n ? `${n} 字` : "";
+}
+
+function renderPreview() {
+  $("#ed-preview").innerHTML = md($("#ed-input").value);
+}
+
+async function flushPendingSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  await saveNote();
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  $("#ed-state").textContent = "保存中…";
+  saveTimer = setTimeout(saveNote, 800);
+}
+
+async function saveNote() {
+  saveTimer = null;
+  const note = state.entities.notes.get(state.ui.currentNote);
+  if (!note) return;
+  const content = $("#ed-input").value;
+  const r = await api.writeNote(note.nbId, note.id, content, noteMtime);
+  if (r.status === 409) {
+    // Conflict is a state, not a modal: the message sits in the status slot and
+    // the user keeps their text. confirm() used to freeze the page here.
+    $("#ed-state").textContent = "文件已被外部修改，未覆盖";
+    $("#ed-state").title = "重新打开该笔记可载入磁盘版本";
+    return;
+  }
+  if (!r.ok) {
+    $("#ed-state").textContent = "保存失败：" + r.error;
+    return;
+  }
+  noteMtime = r.data.mtime || noteMtime;
+  $("#ed-state").textContent = "已保存";
+  if (r.data.title && r.data.title !== note.title) {
+    dispatch({ type: "note/title", id: note.id, title: r.data.title });
+  }
+}
+
+async function addSource(payload) {
+  const note = state.entities.notes.get(state.ui.currentNote);
+  if (!note) { hint.textContent = "先选一条笔记"; return; }
+  const r = await api.addSource(note.nbId, note.id, payload);
+  if (!r.ok) { hint.textContent = `添加失败：${r.error}`; return; }
+  const src = await api.listSources(note.nbId, note.id);
+  if (src.ok) dispatch({ type: "sources/load", byNote: { [note.id]: src.data.sources || [] } });
+}
+
+async function removeSource(s) {
+  const note = state.entities.notes.get(state.ui.currentNote);
+  if (!note) return;
+  const r = await api.deleteSource(note.nbId, note.id, s.id);
+  if (r.ok) dispatch({ type: "sources/remove", id: s.id });
+}
+
+async function addSourceDialog() {
+  if (!state.ui.currentNote) { hint.textContent = "先选一条笔记"; return; }
+  const kind = prompt("来源类型：web（网址） / paste（粘贴文字）", "web");
+  if (!kind) return;
+  if (kind.trim() === "web") {
+    const url = prompt("网址");
+    if (url) await addSource({ kind: "web", url: url.trim() });
+  } else {
+    const text = prompt("粘贴内容");
+    if (text) await addSource({ kind: "paste", content: text });
+  }
+}
+
+/* ── wiring ─────────────────────────────────────────────────────── */
+
+$("#nb-new").onclick = newNotebook;
+$("#src-add").onclick = addSourceDialog;
+$("#note-close").onclick = closeNote;
+$("#note-scrim").onclick = closeNote;
+
+$("#ed-input").addEventListener("input", () => {
+  updateCount();
+  scheduleSave();
+  if (state.ui.noteMode === "preview") renderPreview();
+});
+
+document.querySelectorAll(".seg [data-mode]").forEach((b) => {
+  b.onclick = () => {
+    dispatch({ type: "note/mode", mode: b.dataset.mode });
+    if (state.ui.noteMode === "preview") renderPreview();
+  };
+});
+
+document.querySelectorAll(".ltab").forEach((t) => {
+  t.onclick = () => {
+    document.querySelectorAll(".ltab").forEach((x) => x.classList.toggle("on", x === t));
+    const notes = t.dataset.ltab === "notes";
+    $("#lpane-chat").hidden = notes;
+    $("#lpane-notes").hidden = !notes;
+    if (notes) loadNotebooks();
+  };
+});
+
+dragEdge($("#note-grip"), {
+  axis: -1, min: 320, max: 760,
+  read: () => $("#note-pane").getBoundingClientRect().width,
+  preview: (w) => $("#note-pane").style.setProperty("--notew", w + "px"),
+  commit: (w) => $("#note-pane").style.setProperty("--notew", (w ?? NOTE_DEFAULT_W) + "px"),
+});
+
+async function persistPinned() {
+  const ids = [...state.entities.threads.values()].filter((t) => t.pinned).map((t) => t.id);
+  writeJSON(PINNED_KEY, ids);
+}
+
+(async function boot() {
+  loadSettings();
+  applySettings();
+  setSidebar(!settings.sidebarCollapsed && !isMobile());
+  await loadModels();
+  await loadWorkspaces();
+  await refreshThreads();
+  await loadNotebooks();
+  if (threads.length) await openThread(threads[0].id);
+  else showEmpty();
+  autoresize();
+})();
+</script>
+</body>
+</html>
