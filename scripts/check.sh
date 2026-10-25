@@ -8,8 +8,11 @@ node --test 'tests/**/*.test.mjs' 2>&1 | tail -12
 
 echo "=== [2/3] Leftovers ==="
 # Placeholders and debug leftovers are cheap to spot here and expensive to
-# explain in a diff.
-if git ls-files -z | xargs -0 grep -nE 'console\.log\("DEBUG|debugger;|FIXME' -- 2>/dev/null; then
+# explain in a diff. The patterns are spelled with a character class so this
+# file does not match itself — a self-referential gate fails on its own source
+# and then gets disabled, which is worse than not having it.
+SELF='scripts/check.sh'
+if git ls-files -z | xargs -0 grep -nE 'console\.log\("DEBU[G]|debugge[r];|FIXM[E]' -- 2>/dev/null | grep -v "^$SELF:"; then
   echo 'Error: debug leftovers found.' >&2
   exit 1
 fi
