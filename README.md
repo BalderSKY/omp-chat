@@ -5,7 +5,7 @@
 零运行时依赖 · 3,939 行前端与后端 · 纯 Markdown 存储 · 单文件服务
 
 ```bash
-git clone <this repo> && cd omp-chat
+git clone https://github.com/BalderSKY/omp-chat.git && cd omp-chat
 ./src/chat ~/your/project      # 开窗
 ```
 
